@@ -89,6 +89,9 @@ add_executable(test_cpu_placer test_cpu_placer.cpp)
 add_executable(test_file_handle_table test_file_handle_table.cpp)
 target_link_libraries(test_file_handle_table pthread)
 
+# Which rocprofiler buffer records the HIP module traces (header-only).
+add_executable(test_hip_record_check test_hip_record_check.cpp)
+
 # Add tests to CTest
 set(test_name unit_test_aggregator)
 df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_aggregator)
@@ -116,6 +119,10 @@ set_common_properties(${test_name})
 
 set(test_name unit_test_cpu_placer)
 df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_cpu_placer)
+set_common_properties(${test_name})
+
+set(test_name unit_test_hip_record_check)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_hip_record_check)
 set_common_properties(${test_name})
 
 set(test_name unit_test_service)

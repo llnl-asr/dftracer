@@ -66,6 +66,9 @@ class HIPFunction : public dftracer::GenericFunction {
   std::mutex client_kernels_mutex;
   std::unordered_map<rocprofiler_kernel_id_t, std::string> client_kernels;
 
+  // rocprofiler time at which tool_init began. Read from rocprofiler's
+  // buffer-flush threads.
+  std::atomic<rocprofiler_timestamp_t> trace_start{0};
   TimeResolution time_diff;
   TimeResolution transform_timestamp(rocprofiler_timestamp_t timestamp);
   TimeResolution transform_time(rocprofiler_timestamp_t end_time,
