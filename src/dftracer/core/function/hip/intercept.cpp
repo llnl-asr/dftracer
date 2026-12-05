@@ -2,6 +2,7 @@
 #ifdef DFTRACER_HIP_TRACING_ENABLE
 
 #include <dftracer/core/common/logging.h>
+#include <dftracer/core/function/hip/record_check.h>
 #include <rocprofiler-sdk/buffer.h>
 #include <rocprofiler-sdk/buffer_tracing.h>
 #include <rocprofiler-sdk/external_correlation.h>
@@ -12,8 +13,11 @@
 #include <rocprofiler-sdk/version.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -216,10 +220,23 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
 
   if (num_headers == 0 || headers == nullptr) return;
 
+  // An exception here makes rocprofiler drop the whole batch of records.
+  auto name_of = [&client_name_info](auto kind, auto operation) -> std::string {
+    try {
+      return std::string(client_name_info.at(kind, operation));
+    } catch (const std::out_of_range&) {
+      return {};
+    }
+  };
+
   auto emit = [&function](
                   std::optional<ThreadID> tid, const std::string& event_name,
                   const std::string& kind_name, rocprofiler_timestamp_t start,
                   rocprofiler_timestamp_t end, EventDraft* metadata) {
+    if (event_name.empty() ||
+        !hip_record_times_ok(
+            start, end, function->trace_start.load(std::memory_order_acquire)))
+      return;
     if (tid) {
       function->logger->log_on(*tid, event_name, kind_name,
                                TraceEventType::TRACE_TYPE_HIP,
@@ -238,6 +255,17 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
 
     auto kind_name = std::string{};
     if (header->category == ROCPROFILER_BUFFER_CATEGORY_TRACING) {
+      // Every buffer tracing record starts with its size and kind. rocprofiler
+      // can hand over a record whose kind is not its header's: it holds the
+      // bytes of another record, with timestamps weeks before the run.
+      if (header->payload == nullptr) continue;
+      rocprofiler_buffer_tracing_kind_t record_kind{};
+      std::memcpy(
+          &record_kind,
+          static_cast<const char*>(header->payload) +
+              offsetof(rocprofiler_buffer_tracing_hip_api_record_t, kind),
+          sizeof(record_kind));
+      if (record_kind != header->kind) continue;
       const char* _name = nullptr;
       auto _kind = static_cast<rocprofiler_buffer_tracing_kind_t>(header->kind);
       rocprofiler_query_buffer_tracing_kind_name(_kind, &_name, nullptr);
@@ -262,8 +290,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("operation", record->operation);
       const ThreadID event_tid = static_cast<ThreadID>(record->thread_id);
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(event_tid, event_name, kind_name, record->start_timestamp,
            record->end_timestamp, metadata);
 
@@ -282,8 +309,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("operation", record->operation);
       const ThreadID event_tid = static_cast<ThreadID>(record->thread_id);
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(event_tid, event_name, kind_name, record->start_timestamp,
            record->end_timestamp, metadata);
 
@@ -329,8 +355,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("dst_agent_id", record->dst_agent_id.handle);
       const ThreadID event_tid = static_cast<ThreadID>(record->thread_id);
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(event_tid, event_name, kind_name, record->start_timestamp,
            record->end_timestamp, metadata);
 
@@ -352,8 +377,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("queue_id", record->queue_id.handle);
       metadata->set("flags", record->flags);
       const ThreadID event_tid = static_cast<ThreadID>(record->thread_id);
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(event_tid, event_name, kind_name, record->start_timestamp,
            record->end_timestamp, metadata);
 
@@ -463,8 +487,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
           continue;
       }
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(std::nullopt, event_name, kind_name, record->timestamp,
            record->timestamp, metadata);
 
@@ -472,11 +495,6 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       // SDK 0.4.0–0.5.0: original union layout, start/end timestamps.
       switch (record->operation) {
         case ROCPROFILER_PAGE_MIGRATION_PAGE_MIGRATE: {
-          metadata->set("node_id", record->page_fault.node_id);
-          metadata->set("address", record->page_fault.address);
-          break;
-        }
-        case ROCPROFILER_PAGE_MIGRATION_PAGE_FAULT: {
           metadata->set("start_addr", record->page_migrate.start_addr);
           metadata->set("end_addr", record->page_migrate.end_addr);
           metadata->set("from_node", record->page_migrate.from_node);
@@ -484,6 +502,11 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
           metadata->set("prefetch_node", record->page_migrate.prefetch_node);
           metadata->set("preferred_node", record->page_migrate.preferred_node);
           metadata->set("trigger", record->page_migrate.trigger);
+          break;
+        }
+        case ROCPROFILER_PAGE_MIGRATION_PAGE_FAULT: {
+          metadata->set("node_id", record->page_fault.node_id);
+          metadata->set("address", record->page_fault.address);
           break;
         }
         case ROCPROFILER_PAGE_MIGRATION_QUEUE_SUSPEND: {
@@ -502,10 +525,12 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
           continue;
       }
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
-      emit(std::nullopt, event_name, kind_name, record->start_timestamp,
-           record->end_timestamp, metadata);
+      // An end event with no matching start has a start of 0.
+      const auto start = record->start_timestamp != 0 ? record->start_timestamp
+                                                      : record->end_timestamp;
+      std::string event_name = name_of(record->kind, record->operation);
+      emit(std::nullopt, event_name, kind_name, start, record->end_timestamp,
+           metadata);
 #endif  // SDK < 1.0.0 inner split
 
 #else  // DFTRACER_ROCPROFILER_API_VERSION >= 1.0.0
@@ -530,8 +555,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("preferred_agent", record->preferred_agent.handle);
       metadata->set("error_code", record->error_code);
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(std::nullopt, event_name, kind_name, record->timestamp,
            record->timestamp, metadata);
 
@@ -549,8 +573,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("agent_id", record->agent_id.handle);
       metadata->set("address", record->address.handle);
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(std::nullopt, event_name, kind_name, record->timestamp,
            record->timestamp, metadata);
 
@@ -566,8 +589,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("pid", record->pid);
       metadata->set("agent_id", record->agent_id.handle);
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(std::nullopt, event_name, kind_name, record->timestamp,
            record->timestamp, metadata);
 
@@ -586,8 +608,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("start_address", record->start_address.handle);
       metadata->set("end_address", record->end_address.handle);
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(std::nullopt, event_name, kind_name, record->timestamp,
            record->timestamp, metadata);
 
@@ -604,8 +625,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("pid", record->pid);
       metadata->set("dropped_events_count", record->count);
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(std::nullopt, event_name, kind_name, record->timestamp,
            record->timestamp, metadata);
 
@@ -613,7 +633,8 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
 
 // ── RCCL API (added in SDK 0.5.0 / ROCm 6.3) ────────────────────────────
 #if DFTRACER_ROCPROFILER_API_VERSION >= DFTRACER_GET_VERSION(0, 5, 0)
-    } else if (header->kind == ROCPROFILER_BUFFER_TRACING_RCCL_API) {
+    } else if (header->category == ROCPROFILER_BUFFER_CATEGORY_TRACING &&
+               header->kind == ROCPROFILER_BUFFER_TRACING_RCCL_API) {
       auto* record = static_cast<rocprofiler_buffer_tracing_rccl_api_record_t*>(
           header->payload);
 
@@ -623,8 +644,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       const ThreadID event_tid = static_cast<ThreadID>(record->thread_id);
       metadata->set("correlation_id", record->correlation_id.external.value);
 
-      std::string event_name =
-          std::string(client_name_info.at(record->kind, record->operation));
+      std::string event_name = name_of(record->kind, record->operation);
       emit(event_tid, event_name, kind_name, record->start_timestamp,
            record->end_timestamp, metadata);
 #endif  // SDK >= 0.5.0
@@ -665,6 +685,10 @@ int HIPFunction::tool_init(rocprofiler_client_finalize_t fini_func,
     return 0;
   }
   auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
+  // Before the context exists, as initialize() may start it from now on.
+  rocprofiler_timestamp_t now = 0;
+  rocprofiler_get_timestamp(&now);
+  function->trace_start.store(now, std::memory_order_release);
   function->client_ctx = {0};
   function->client_name_info = rocprofiler::sdk::get_buffer_tracing_names();
 
@@ -764,7 +788,12 @@ int HIPFunction::tool_init(rocprofiler_client_finalize_t fini_func,
 
 void HIPFunction::tool_fini(void* tool_data) {
   DFTRACER_LOG_DEBUG("HIP Intercept class finalized");
-  return;
+  // rocprofiler's own shutdown does not flush client buffers, and once it has
+  // run finalize() cannot, so the records still buffered would be lost.
+  auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
+  if (function != nullptr && function->client_buffer.handle != 0 &&
+      !function->finalized.load(std::memory_order_acquire))
+    rocprofiler_flush_buffer(function->client_buffer);
 }
 
 }  // namespace dftracer
