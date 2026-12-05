@@ -788,7 +788,12 @@ int HIPFunction::tool_init(rocprofiler_client_finalize_t fini_func,
 
 void HIPFunction::tool_fini(void* tool_data) {
   DFTRACER_LOG_DEBUG("HIP Intercept class finalized");
-  return;
+  // rocprofiler's own shutdown does not flush client buffers, and once it has
+  // run finalize() cannot, so the records still buffered would be lost.
+  auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
+  if (function != nullptr && function->client_buffer.handle != 0 &&
+      !function->finalized.load(std::memory_order_acquire))
+    rocprofiler_flush_buffer(function->client_buffer);
 }
 
 }  // namespace dftracer
