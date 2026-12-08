@@ -296,6 +296,8 @@ struct DFTracerData* initialize_typed_region_at(
 // duration.
 void finalize_region_at(struct DFTracerData* data, TimeResolution end);
 void finalize_region_cleanup(struct DFTracerData** data);
+// The update_metadata_* calls below. In a forked child, do not call them on a
+// region the parent had open at the fork.
 void update_metadata_int(struct DFTracerData* data, const char* key, int value);
 void update_metadata_string(struct DFTracerData* data, const char* key,
                             const char* value);

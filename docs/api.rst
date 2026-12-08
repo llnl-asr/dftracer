@@ -249,6 +249,9 @@ Additionally, if users pass NULL to process_id, then getpid() function would be 
 ``DFTRACER_C_INIT_NO_BIND`` takes the same arguments but intercepts no I/O library, so only the regions and functions the program marks are traced.
 A trace with fewer than 5 events is deleted at finalization, so that short helper processes leave no files.
 A program that only marks one or two regions therefore writes no trace.
+A forked child does not write the C API regions that its parent had open at the fork, also when it ends them, because the parent writes them.
+The child may call ``finalize_region`` or ``finalize_region_at`` on such a ``DFTracerData`` handle but must not call any ``update_metadata_*`` function on it, because another thread of the parent may have been updating it at the fork.
+A C++ ``DFTracer`` object that is still in scope in the child is written by both processes, so no thread of the parent may update it during the fork.
 Values that describe the whole run, such as the input size, go in the ``app`` object of the trace's ``end`` record with ``set_app_metadata_int``, ``set_app_metadata_double`` or ``set_app_metadata_string``.
 
 .. code-block:: c
