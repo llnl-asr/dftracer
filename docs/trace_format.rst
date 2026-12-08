@@ -162,6 +162,27 @@ Here, "id" refers to the index of the record in the process. Only for complete e
 "ts" and "dur" is the timestamp and duration of the event.
 Finally, "args" is a dictionary of other events.
 
+A GPU kernel launch traced through rocprofiler ("cat": "KERNEL_DISPATCH") has
+the kernel's full mangled symbol name in "name", such as
+``_Z25xs_lookup_kernel_baseline6Inputs14SimulationData``, and rocprofiler's
+kernel id in ``args.kernel_id``. Demangle the name when you read the trace, for
+example with ``c++filt``. An ``extern "C"`` kernel has its plain name, which
+``c++filt`` leaves as it is. A kernel whose symbol rocprofiler did not report is
+named ``kernel``.
+
+.. code-block:: bash
+
+    {"id":380958,"name":"_Z25xs_lookup_kernel_baseline6Inputs14SimulationData","cat":"KERNEL_DISPATCH","type":4,"pid":1517254,"tid":1517254,"ts":1795940872220220,"dur":34715,"ph":1,"args":{"hhash":"e774b5f48bf6a57e","correlation_id":0,"kernel_id":11}}
+
+Older traces put the kernel id in front of the name. Releases up to ``v2.3.0``
+also cut the symbol to its first 15 characters, such as
+``11_Z25xs_lookup_k``, so the full name is lost. Development builds that have
+commit ``c73a2b7`` but not ``args.kernel_id`` kept the full
+symbol with its ``.kd`` suffix, such as
+``11_Z25xs_lookup_kernel_baseline6Inputs14SimulationData.kd``. To read those,
+remove the leading digits and the ``.kd`` suffix. In those builds, a kernel
+with no reported symbol has only the digits.
+
 ----------------------------------------
 Counter Events
 ----------------------------------------

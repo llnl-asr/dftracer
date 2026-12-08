@@ -163,10 +163,16 @@ void HIPFunction::tool_code_object_callback(
                  ROCPROFILER_CODE_OBJECT_DEVICE_KERNEL_SYMBOL_REGISTER) {
     auto* data = static_cast<kernel_symbol_data_t*>(record.payload);
     if (record.phase == ROCPROFILER_CALLBACK_PHASE_LOAD) {
+      // The symbol is the kernel descriptor, "<mangled name>.kd"; keep only
+      // the mangled name so readers can demangle it.
+      std::string name = data->kernel_name != nullptr ? data->kernel_name : "";
+      constexpr std::string_view kDescriptorSuffix = ".kd";
+      if (name.size() > kDescriptorSuffix.size() &&
+          name.compare(name.size() - kDescriptorSuffix.size(),
+                       kDescriptorSuffix.size(), kDescriptorSuffix) == 0)
+        name.resize(name.size() - kDescriptorSuffix.size());
       std::lock_guard<std::mutex> lock(function->client_kernels_mutex);
-      function->client_kernels.emplace(
-          data->kernel_id,
-          data->kernel_name != nullptr ? data->kernel_name : "");
+      function->client_kernels.emplace(data->kernel_id, std::move(name));
     }
   }
 
@@ -324,6 +330,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       EventDraft* metadata = draft.get();
       const ThreadID event_tid = static_cast<ThreadID>(record->thread_id);
       metadata->set("correlation_id", record->correlation_id.external.value);
+      metadata->set("kernel_id", record->dispatch_info.kernel_id);
       // An exception here makes rocprofiler drop the whole batch of records.
       std::string event_name;
       {
@@ -333,7 +340,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
         if (kernel != function->client_kernels.end())
           event_name = kernel->second;
       }
-      event_name = std::to_string(record->dispatch_info.kernel_id) + event_name;
+      if (event_name.empty()) event_name = "kernel";
       emit(event_tid, event_name, kind_name, record->start_timestamp,
            record->end_timestamp, metadata);
 
