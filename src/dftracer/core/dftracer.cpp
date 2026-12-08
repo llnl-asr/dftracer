@@ -11,11 +11,14 @@
 #include <dftracer/core/common/tracer_scope.h>
 #include <dftracer/core/utils/utils.h>
 #include <dftracer/dftracer.h>
+#include <pthread.h>
 
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -34,9 +37,11 @@ struct RegionDebugEntry {
 // threads opening and closing regions do not all take one lock. The debug
 // map is only filled with DFTRACER_DEBUG_REGION_TRACK and has a lock of its
 // own.
+using RegionSet = std::unordered_set<DFTracerData*>;
+using RegionDebugMap = std::unordered_map<DFTracerData*, RegionDebugEntry>;
 struct alignas(64) RegionShard {
   std::mutex lock;
-  std::unordered_set<DFTracerData*> live;
+  RegionSet live;
 };
 constexpr size_t kRegionShards = 64;
 RegionShard g_region_shards[kRegionShards];
@@ -47,9 +52,39 @@ RegionShard& region_shard(const DFTracerData* data) {
   return g_region_shards[(bits * 0x9E3779B97F4A7C15ull) >> 58];
 }
 std::mutex g_region_lock;  // guards g_region_debug_map
-std::unordered_map<DFTracerData*, RegionDebugEntry> g_region_debug_map;
+RegionDebugMap g_region_debug_map;
 std::once_flag g_region_atexit_once;
 std::atomic<std::size_t> g_region_id{1};
+
+// A forked child gets a copy of the parent's live regions, which only the
+// parent may write. The child forgets them: their memory is left as it is,
+// since another thread may have been changing a set or held a lock at the
+// fork, and finalize_region on one of them does nothing.
+// Byte copies of the dropped containers keep their memory reachable, so leak
+// checkers such as valgrind do not report it as lost. A second fork overwrites
+// them, so only the last fork's dropped memory stays reachable.
+alignas(
+    RegionSet) unsigned char g_dropped_sets[kRegionShards][sizeof(RegionSet)];
+alignas(
+    RegionDebugMap) unsigned char g_dropped_debug_map[sizeof(RegionDebugMap)];
+
+void forget_regions_in_child() {
+  for (size_t i = 0; i < kRegionShards; ++i) {
+    auto& shard = g_region_shards[i];
+    std::memcpy(g_dropped_sets[i], static_cast<void*>(&shard.live),
+                sizeof(RegionSet));
+    new (&shard.lock) std::mutex();
+    new (&shard.live) RegionSet();
+  }
+  std::memcpy(g_dropped_debug_map, static_cast<void*>(&g_region_debug_map),
+              sizeof(RegionDebugMap));
+  // Nothing reads the copies, so keep the optimizer from removing the stores.
+  asm volatile("" : : "m"(g_dropped_sets), "m"(g_dropped_debug_map) : "memory");
+  new (&g_region_lock) std::mutex();
+  new (&g_region_debug_map) RegionDebugMap();
+}
+const int region_fork_hook =
+    pthread_atfork(nullptr, nullptr, forget_regions_in_child);
 
 bool region_debug_enabled() {
   static const bool enabled =

@@ -55,6 +55,10 @@ add_dependencies(test_event_types_cpp ${PROJECT_NAME}_core_dbg)
 add_executable(test_timed_events_c c/test_timed_events.c)
 target_link_libraries(test_timed_events_c ${PROJECT_NAME}_core_dbg)
 add_dependencies(test_timed_events_c ${PROJECT_NAME}_core_dbg)
+# Regions open at fork; see check_fork_regions_trace.py
+add_executable(test_fork_regions_c c/test_fork_regions.c)
+target_link_libraries(test_fork_regions_c ${PROJECT_NAME}_core_dbg)
+add_dependencies(test_fork_regions_c ${PROJECT_NAME}_core_dbg)
 # A provenance-style API on dftracer's public API (C and C++); see
 # check_prov_style_trace.py
 add_executable(test_prov_style_c c/test_prov_style.c)
@@ -249,6 +253,17 @@ foreach(_variant US NS AGG)
         set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
     endif()
 endforeach()
+
+set(test_name test_fork_regions_c)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_fork_regions_c)
+set_common_properties(${test_name})
+df_clean_traces(${test_name})
+if(DFTRACER_TRACE_CHECK_PYTHON)
+    df_add_test(check_${test_name} ${DFTRACER_TRACE_CHECK_PYTHON}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_fork_regions_trace.py
+        "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw*")
+    set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
+endif()
 
 set(test_name test_cpp_basic_only)
 df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_cpp ${CMAKE_CURRENT_BINARY_DIR}/data)
