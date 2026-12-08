@@ -129,10 +129,6 @@
        ? ((buffer) + (align) - ((uintptr_t)(buffer) & ((align) - 1))) \
        : (buffer))
 
-// Truncate long kernel/marker names to keep event names short. The HIP backend
-// keeps the full mangled name.
-#define DFT_CUPTI_MAX_EVENT_NAME_LENGTH 64
-
 template <>
 std::shared_ptr<dftracer::CUDAFunction>
     dftracer::Singleton<dftracer::CUDAFunction>::instance = nullptr;
@@ -284,12 +280,11 @@ static std::string api_callback_name(CUpti_CallbackDomain domain,
   return std::string("cbid_") + std::to_string(cbid);
 }
 
-static std::string truncate_name(const char *name, const char *fallback) {
-  if (name == nullptr || name[0] == '\0') return std::string(fallback);
-  std::string result(name);
-  if (result.length() > DFT_CUPTI_MAX_EVENT_NAME_LENGTH)
-    result = result.substr(0, DFT_CUPTI_MAX_EVENT_NAME_LENGTH);
-  return result;
+// The view points into the CUPTI record, which lives until buffer_completed
+// frees the whole buffer after its record loop.
+static std::string_view name_or(const char *name, const char *fallback) {
+  if (name == nullptr || name[0] == '\0') return fallback;
+  return name;
 }
 
 static void emit(CUDAFunction &function, std::optional<ThreadID> tid,
@@ -361,7 +356,7 @@ void CUDAFunction::process_record(CUpti_Activity *record) {
       metadata->set("local_memory_per_thread",
                     (unsigned int)kernel->localMemoryPerThread);
 
-      std::string event_name = truncate_name(kernel->name, "kernel");
+      std::string_view event_name = name_or(kernel->name, "kernel");
       emit(*function, std::nullopt, event_name, "CUDA_KERNEL", kernel->start,
            kernel->end, metadata);
       break;
@@ -534,7 +529,7 @@ void CUDAFunction::process_record(CUpti_Activity *record) {
       if (marker->domain != nullptr)
         metadata->set("domain", std::string(marker->domain));
 
-      std::string event_name = truncate_name(marker->name, "marker");
+      std::string_view event_name = name_or(marker->name, "marker");
       emit(*function, std::nullopt, event_name, "CUDA_MARKER",
            marker->timestamp, marker->timestamp, metadata);
       break;

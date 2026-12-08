@@ -179,6 +179,13 @@ symbol with its ``.kd`` suffix, such as
 remove the leading digits and the ``.kd`` suffix. In those builds, a kernel
 with no reported symbol has only the digits.
 
+A CUDA kernel launch traced through CUPTI ("cat": "CUDA_KERNEL") has the full
+name that CUPTI reports, which is the mangled symbol, or the plain name of an
+``extern "C"`` kernel. Demangle it with ``c++filt`` or ``cu++filt``. An NVTX
+marker ("cat": "CUDA_MARKER") keeps its full name too. A CUDA kernel or NVTX
+marker with no reported name is named ``kernel`` or ``marker``. Releases up to
+``v2.3.0`` cut CUDA kernel and marker names to their first 64 characters.
+
 ----------------------------------------
 Counter Events
 ----------------------------------------

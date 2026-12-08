@@ -8,6 +8,7 @@
 
 import glob
 import gzip
+import json
 import os
 import sys
 from time import sleep
@@ -84,4 +85,16 @@ if __name__ == "__main__":
     # TRACE_TYPE_CUDA is 14; categories come from the CUPTI backend.
     assert "CUDA_KERNEL" in data, "No CUDA kernel events found in trace"
     assert "CUDA_RUNTIME_API" in data, "No CUDA runtime API events found in trace"
+    kernel_names = []
+    for line in data.splitlines():
+        line = line.strip().rstrip(",")
+        if '"cat":"CUDA_KERNEL"' in line:
+            kernel_names.append(json.loads(line)["name"])
+    assert kernel_names, "No CUDA_KERNEL event could be parsed"
+    assert all(kernel_names), "CUDA kernel event with an empty name"
+    # PyTorch kernels have long mangled names; older builds cut them at 64.
+    assert any(len(name) > 64 for name in kernel_names), (
+        f"No CUDA kernel name is longer than 64 characters among "
+        f"{len(kernel_names)} kernels, such as {kernel_names[:5]}"
+    )
     print(f"CUDA events found in {len(traces)} trace file(s): {traces}")
