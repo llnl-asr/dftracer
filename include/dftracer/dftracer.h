@@ -16,6 +16,8 @@
 // Layers (the "type" column) from here up to 255 are for other projects'
 // event types; below it are dftracer's own TraceEventType values.
 #define DFTRACER_TRACE_TYPE_EXTERNAL 128
+// dftracer's own layers that C programs name (TraceEventType in C++).
+#define DFTRACER_TRACE_TYPE_R 15
 
 // An event type, defined at compile time by the project whose events it
 // describes: the category and layer its events carry, whether they are data
@@ -52,6 +54,8 @@ void finalize();
 // tracing isn't enabled.
 void set_app_metadata_int(const char* key, int value);
 void set_app_metadata_string(const char* key, const char* value);
+// A NaN or infinite value is written as null.
+void set_app_metadata_double(const char* key, double value);
 
 // Reports that a named sub-layer/integration was exercised this run, folded
 // into the "end" event's "used" object alongside the automatically-tracked
@@ -72,6 +76,9 @@ void mark_used(const char* name);
  */
 #include <dftracer/core/common/cpp_typedefs.h>
 #include <dftracer/core/common/enumeration.h>
+static_assert(DFTRACER_TRACE_TYPE_R ==
+                  static_cast<int>(TraceEventType::TRACE_TYPE_R),
+              "DFTRACER_TRACE_TYPE_R must match TraceEventType");
 
 // External Headers
 #include <type_traits>
@@ -196,6 +203,8 @@ class DFTracer {
 #define DFTRACER_CPP_APP_METADATA_INT(key, val) set_app_metadata_int(key, val);
 #define DFTRACER_CPP_APP_METADATA_STR(key, val) \
   set_app_metadata_string(key, val);
+#define DFTRACER_CPP_APP_METADATA_DOUBLE(key, val) \
+  set_app_metadata_double(key, val);
 #define DFTRACER_CPP_MARK_USED(name) mark_used(name);
 #define DFTRACER_CPP_FUNCTION() \
   DFTracer profiler_dft_fn =    \
@@ -321,6 +330,8 @@ void update_metadata_append_id(struct DFTracerData* data, const char* key,
 #define DFTRACER_C_FINI() finalize()
 #define DFTRACER_C_APP_METADATA_INT(key, val) set_app_metadata_int(key, val);
 #define DFTRACER_C_APP_METADATA_STR(key, val) set_app_metadata_string(key, val);
+#define DFTRACER_C_APP_METADATA_DOUBLE(key, val) \
+  set_app_metadata_double(key, val);
 #define DFTRACER_C_MARK_USED(name) mark_used(name);
 
 #if defined(__GNUC__) || defined(__clang__)

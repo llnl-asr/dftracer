@@ -2,9 +2,12 @@
  * out of time order as a sampling profiler writes them after the fact.
  * Checked by test/check_timed_events_trace.py. */
 #include <dftracer/dftracer.h>
+#include <locale.h>
+#include <math.h>
 #include <stdio.h>
 
-static const struct DFTracerEventType R_CALL = {"R", 15, DF_DATA_EVENT, 0};
+static const struct DFTracerEventType R_CALL = {"R", DFTRACER_TRACE_TYPE_R,
+                                                DF_DATA_EVENT, 0};
 
 int main(void) {
   TimeResolution before, after, t0;
@@ -15,6 +18,17 @@ int main(void) {
     return 1;
   }
   DFTRACER_C_INIT_NO_BIND(NULL, NULL, NULL);
+  /* A decimal comma must not reach the JSON (when the locale is there). */
+  if (setlocale(LC_NUMERIC, "de_DE.UTF-8") == NULL)
+    setlocale(LC_NUMERIC, "fr_FR.UTF-8");
+  if (localeconv()->decimal_point[0] != ',')
+    fprintf(stderr, "warning: no decimal-comma locale, not checked\n");
+  set_app_metadata_double("rate", 0.1);
+  set_app_metadata_double("neg", -2.5);
+  set_app_metadata_double("not_a_number", NAN);
+  set_app_metadata_double("inf", INFINITY);
+  DFTRACER_C_APP_METADATA_DOUBLE("scale", 1e-300);
+  set_app_metadata_double("big", 1234567.890625);
 
   before = dftracer_get_time();
   probe = initialize_typed_region("probe", &R_CALL);

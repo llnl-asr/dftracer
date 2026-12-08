@@ -24,15 +24,19 @@
 #include <dftracer/core/utils/tsc_clock.h>
 #include <dftracer/core/utils/utils.h>
 #include <libgen.h>
+#include <locale.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <dftracer/core/dftracer_config.hpp>
+#include <locale>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -257,6 +261,10 @@ class DFTLogger {
   // Safe to call from any traced API (C, C++, Python) at any point before
   // finalize(); last write for a given key wins.
   inline void add_app_metadata(const std::string& key, int64_t value) {
+    std::lock_guard<std::mutex> lock(app_metadata_mtx_);
+    app_metadata_.insert_or_assign(key, value);
+  }
+  inline void add_app_metadata(const std::string& key, double value) {
     std::lock_guard<std::mutex> lock(app_metadata_mtx_);
     app_metadata_.insert_or_assign(key, value);
   }
@@ -748,6 +756,7 @@ class DFTLogger {
     // App-supplied metadata, set via the public set_app_metadata* API from
     // any of the C/C++/Python bindings.
     std::ostringstream app_json;
+    app_json.imbue(std::locale::classic());  // no digit grouping
     app_json << "{";
     {
       std::lock_guard<std::mutex> lock(app_metadata_mtx_);
@@ -758,8 +767,38 @@ class DFTLogger {
         const dftracer::MetadataValue& value = std::get<1>(entry.second);
         if (const auto* i = std::get_if<int64_t>(&value)) {
           app_json << *i;
+        } else if (const auto* u = std::get_if<uint64_t>(&value)) {
+          app_json << *u;
+        } else if (const auto* d = std::get_if<double>(&value)) {
+          // 17 digits read back as the same double; JSON has no NaN or inf.
+          // Formatted in the C locale: de_DE gives "0,1" and fa_IR a
+          // two-byte decimal mark.
+          char num[32];
+          if (std::isfinite(*d)) {
+            static const locale_t c_numeric =
+                newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(0));
+            const locale_t previous = c_numeric != static_cast<locale_t>(0)
+                                          ? uselocale(c_numeric)
+                                          : static_cast<locale_t>(0);
+            if (previous != static_cast<locale_t>(0)) {
+              std::snprintf(num, sizeof(num), "%.17g", *d);
+              uselocale(previous);
+              app_json << num;
+            } else {
+              app_json << "null";  // no C locale to write it in
+            }
+          } else {
+            app_json << "null";
+          }
         } else if (const auto* s = std::get_if<std::string>(&value)) {
           app_json << dftracer::line_format::quoted(*s);
+        } else if (const auto* c = std::get_if<const char*>(&value)) {
+          if (*c != nullptr)
+            app_json << dftracer::line_format::quoted(*c);
+          else
+            app_json << "null";
+        } else {
+          app_json << "null";
         }
         first_app = false;
       }

@@ -2,7 +2,7 @@
 """Validate the trace of test/c/test_timed_events.c: regions given explicit
 start and end times keep those times, also when opened and closed out of time
 order, carry the R layer (15) and its category, and the end event lists R as
-used.
+used, with the doubles set by set_app_metadata_double in its app object.
 
 With --aggregated, the run had aggregation on: the R type is not
 aggregatable, so its events keep their times, and the C_APP region may be
@@ -13,6 +13,7 @@ usage: check_timed_events_trace.py "<trace glob>" [--aggregated]
 import glob
 import gzip
 import json
+import os
 import sys
 
 R_LAYER = 15
@@ -72,15 +73,20 @@ def check_file(f, aggregated):
         fail(f"{f}: inner args {events['inner']['args']}")
     if end is None or end["args"].get("used", {}).get("R") != 1:
         fail(f"{f}: end event does not list R as used: {end}")
+    app = end["args"].get("app")
+    want_app = {"rate": 0.1, "neg": -2.5, "not_a_number": None, "inf": None,
+                "scale": 1e-300, "big": 1234567.890625}
+    if app != want_app:
+        fail(f"{f}: end app {app}, expected {want_app}")
     print(f"OK: {f}: timed regions keep their times")
 
 
 def main():
-    files = sorted(glob.glob(sys.argv[1]))
+    # The build folder keeps the traces of earlier runs: check the newest.
+    files = sorted(glob.glob(sys.argv[1]), key=os.path.getmtime)
     if not files:
         fail(f"no trace files match {sys.argv[1]}")
-    for f in files:
-        check_file(f, "--aggregated" in sys.argv[2:])
+    check_file(files[-1], "--aggregated" in sys.argv[2:])
 
 
 if __name__ == "__main__":

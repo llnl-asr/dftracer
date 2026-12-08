@@ -56,7 +56,7 @@ free-form and holds the sub-category within that layer.
  12        OMNISTAT       dftracer_service Omnistat telemetry
  13        VARIORUM       dftracer_service Variorum power telemetry
  14        CUDA           CUPTI (cat: the CUDA activity kind)
- 15        R              R API, through the C API with this layer
+ 15        R              R API (``DFTRACER_TRACE_TYPE_R`` in C)
 ========  =============  ===================================================
 
 The numbering is append-only: values are never renumbered or reused, so a
@@ -327,7 +327,8 @@ A key logged twice gives two records; nothing folds them. With fields instead of
 value (``DFTRACER_C_RECORD_START``, ``DFTRACER_CPP_RECORD``, or
 ``log_metadata_event(key, fields=...)`` in Python), the application writes a metadata record
 named after the key rather than a ``CM`` record (see `Metadata Records`_). For values that
-describe the whole run, use ``set_app_metadata_int`` / ``set_app_metadata_string`` instead:
+describe the whole run, use ``set_app_metadata_int``, ``set_app_metadata_double`` or
+``set_app_metadata_string`` instead:
 they land once in the ``app`` object of the ``end`` record, last value per key. The same C
 program calling ``DFTRACER_C_APP_METADATA_INT("nx", 64)`` and
 ``DFTRACER_C_APP_METADATA_STR("input_deck", "sedov.in")`` ends with
@@ -339,8 +340,10 @@ to the whole file, including the events before ``MPI_Init``.
 
 Run-level values an application sets itself, in the spirit of Adiak (problem size, input deck,
 solver options), go in the ``app`` object of the ``end`` record: call
-``set_app_metadata_int`` or ``set_app_metadata_string``, or ``DFTRACER_C_APP_METADATA_INT`` /
-``_STR`` and ``DFTRACER_CPP_APP_METADATA_INT`` / ``_STR``. The last value set for a key wins.
+``set_app_metadata_int``, ``set_app_metadata_double`` or ``set_app_metadata_string``, or
+``DFTRACER_C_APP_METADATA_INT`` / ``_DOUBLE`` / ``_STR`` and ``DFTRACER_CPP_APP_METADATA_INT`` /
+``_DOUBLE`` / ``_STR``. The last value set for a key wins. A double is written with 17
+significant digits, so it reads back as the same value, and a NaN or an infinity as ``null``.
 
 DFTracer does not record the size of ``MPI_COMM_WORLD``, the MPI library version, or the job
 id of the launcher. The world size can be counted from the distinct ``PR`` ``rank`` values when
@@ -505,7 +508,8 @@ dotted keys, so any one group can be sliced out at once with a tool like
            appear even if the app never wraps an explicit region.
  app       Application-supplied metadata set via
            ``set_app_metadata_int``/``set_app_metadata_string``
-           (C, C++, or Python), e.g. ``app.batch_size``; empty when
+           (C, C++, or Python) or ``set_app_metadata_double``
+           (C, C++), e.g. ``app.batch_size``; empty when
            the application never called that API
 ========  ===========================================================
 

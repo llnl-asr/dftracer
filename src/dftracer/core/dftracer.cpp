@@ -565,6 +565,17 @@ extern "C" void set_app_metadata_string(const char* key, const char* value) {
         "dftracer.cpp.set_app_metadata_string dftracer not initialized");
 }
 
+extern "C" void set_app_metadata_double(const char* key, double value) {
+  DFTRACER_LOG_DEBUG("dftracer.cpp.set_app_metadata_double");
+  auto dftracer = DFTRACER_MAIN_SINGLETON_PTR(ProfilerStage::PROFILER_OTHER,
+                                              ProfileType::PROFILER_ANY);
+  if (dftracer != nullptr)
+    dftracer->set_app_metadata(key, value);
+  else
+    DFTRACER_LOG_ERROR(
+        "dftracer.cpp.set_app_metadata_double dftracer not initialized");
+}
+
 extern "C" void mark_used(const char* name) {
   DFTRACER_LOG_DEBUG("dftracer.cpp.mark_used");
   auto dftracer = DFTRACER_MAIN_SINGLETON_PTR(ProfilerStage::PROFILER_OTHER,

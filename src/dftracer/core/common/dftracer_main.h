@@ -70,6 +70,10 @@ class DFTracerCore {
     if (!is_active() || key == nullptr) return;
     logger->add_app_metadata(key, value);
   }
+  inline void set_app_metadata(const char* key, double value) {
+    if (!is_active() || key == nullptr) return;
+    logger->add_app_metadata(key, value);
+  }
   inline void set_app_metadata(const char* key, const char* value) {
     if (!is_active() || key == nullptr || value == nullptr) return;
     logger->add_app_metadata(key, std::string(value));

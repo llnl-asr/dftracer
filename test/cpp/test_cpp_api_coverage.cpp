@@ -65,6 +65,13 @@ void test_timed_region() {
   region.finalize_at(now - 40);
 }
 
+// Test run-level app metadata
+void test_app_metadata() {
+  DFTRACER_CPP_APP_METADATA_INT("nx", 64);
+  DFTRACER_CPP_APP_METADATA_STR("input_deck", "sedov.in");
+  DFTRACER_CPP_APP_METADATA_DOUBLE("tolerance", 1e-6);
+}
+
 // Test metadata APIs
 void test_metadata() {
   DFTRACER_CPP_FUNCTION();
@@ -127,6 +134,7 @@ int main(int argc, char* argv[]) {
   test_region_tracing();
   test_io_operations(argv[1]);
   test_timed_region();
+  test_app_metadata();
 
   // Finalize
   DFTRACER_CPP_FINI();
