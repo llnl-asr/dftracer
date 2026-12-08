@@ -73,11 +73,15 @@ void dump_live_regions() {
   }
 }
 
-void release_region_nolock(DFTracerData* data) {
+void release_region_nolock(DFTracerData* data, bool at_given_time = false,
+                           TimeResolution end = 0) {
   if (!data) return;
   auto profiler = static_cast<DFTracer*>(data->profiler);
   if (profiler) {
-    profiler->finalize();
+    if (at_given_time)
+      profiler->finalize_at(end);
+    else
+      profiler->finalize();
     delete profiler;
   }
   delete data;
@@ -136,6 +140,12 @@ DFTracer::DFTracer(ConstEventNameType _name, const DFTracerEventType& def)
   dftracer_register_event_type(&def);
 }
 
+DFTracer::DFTracer(ConstEventNameType _name, const DFTracerEventType& def,
+                   TimeResolution start)
+    : DFTracer(_name, def) {
+  start_time = start;
+}
+
 // A value for an event's args, or a metadata record's fields; kept only when
 // tracing is active.
 template <typename T>
@@ -157,28 +167,33 @@ static void update_value([[maybe_unused]] TraceEventType layer, int event_type,
 void DFTracer::update(const char* key, int value, MetadataType type) {
   DFTRACER_LOG_DEBUG("DFTracer::update event %s cat %s  key %s value %d ", name,
                      cat, key, value);
-  update_value(this->type, event_type, metadata, key, value, type);
+  if (initialized)
+    update_value(this->type, event_type, metadata, key, value, type);
 }
 
 void DFTracer::update(const char* key, const char* value, MetadataType type) {
   DFTRACER_LOG_DEBUG("DFTracer::update event %s cat %s  key %s value %s ", name,
                      cat, key, value);
   // Kept by pointer: the string must outlive the region.
-  update_value(this->type, event_type, metadata, key, value, type);
+  if (initialized)
+    update_value(this->type, event_type, metadata, key, value, type);
 }
 
 void DFTracer::update_number(const char* key, int64_t value,
                              MetadataType type) {
-  update_value(this->type, event_type, metadata, key, value, type);
+  if (initialized)
+    update_value(this->type, event_type, metadata, key, value, type);
 }
 
 void DFTracer::update_number(const char* key, uint64_t value,
                              MetadataType type) {
-  update_value(this->type, event_type, metadata, key, value, type);
+  if (initialized)
+    update_value(this->type, event_type, metadata, key, value, type);
 }
 
 void DFTracer::update_number(const char* key, double value, MetadataType type) {
-  update_value(this->type, event_type, metadata, key, value, type);
+  if (initialized)
+    update_value(this->type, event_type, metadata, key, value, type);
 }
 
 // A list arg (dftracer::ArgList) in the event's Metadata under its key. The
@@ -232,15 +247,21 @@ void DFTracer::append_id(const char* key, const char* sub, uint64_t id) {
   if (initialized) append_value(this->type, metadata, key, sub, v);
 }
 
-void DFTracer::finalize() {
+void DFTracer::finalize() { finish(false, 0); }
+
+void DFTracer::finalize_at(TimeResolution end_time) { finish(true, end_time); }
+
+void DFTracer::finish(bool at_given_time, TimeResolution end_time) {
   DFTRACER_LOG_DEBUG("DFTracer::finalize event %s cat %s", name, cat);
+  // A region is written once; a second finalize() is a no-op.
+  if (!initialized) return;
   // One API event: counted here, the region's other slices are not.
   DFTRACER_PROFILE_SCOPE_DYNAMIC(DFTRACER_PROFILE_CAPTURE(type), true);
   auto dftracer_core = DFTRACER_MAIN_SINGLETON_PTR(
       ProfilerStage::PROFILER_OTHER, ProfileType::PROFILER_CPP_APP);
   if (dftracer_core != nullptr && dftracer_core->is_active()) {
     if (event_type == DF_DATA_EVENT) {
-      TimeResolution end_time = dftracer_core->get_time();
+      if (!at_given_time) end_time = dftracer_core->get_time();
       dftracer::DraftScope draft(metadata != nullptr);
       if (metadata != nullptr) draft.get()->set_all(*metadata);
       const TimeResolution duration =
@@ -349,8 +370,23 @@ struct DFTracerData* initialize_typed_region(
                     new DFTracer(name, *type));
 }
 
-void finalize_region(struct DFTracerData* data) {
-  DFTRACER_LOG_DEBUG("dftracer.finalize_region");
+struct DFTracerData* initialize_typed_region_at(
+    ConstEventNameType name, const struct DFTracerEventType* type,
+    TimeResolution start) {
+  static const DFTracerEventType c_app{
+      C_LOG_CATEGORY, TraceEventType::TRACE_TYPE_C_APP, DF_DATA_EVENT, 1};
+  if (type == nullptr) type = &c_app;
+  DFTRACER_PROFILE_SCOPE_DYNAMIC(
+      DFTRACER_PROFILE_CAPTURE(static_cast<TraceEventType>(type->layer)),
+      false);
+  DFTRACER_LOG_DEBUG("dftracer.initialize_typed_region_at event %s cat %s",
+                     name, type->category);
+  return new_region(name, type->category, type->kind,
+                    new DFTracer(name, *type, start));
+}
+
+static void end_region(struct DFTracerData* data, bool at_given_time,
+                       TimeResolution end) {
   if (data == nullptr) return;
   // Region bookkeeping of the C API (typed regions are timed as C_APP here;
   // their DFTracer::finalize is timed under their own layer).
@@ -380,7 +416,17 @@ void finalize_region(struct DFTracerData* data) {
     }
   }
 
-  release_region_nolock(data);
+  release_region_nolock(data, at_given_time, end);
+}
+
+void finalize_region(struct DFTracerData* data) {
+  DFTRACER_LOG_DEBUG("dftracer.finalize_region");
+  end_region(data, false, 0);
+}
+
+void finalize_region_at(struct DFTracerData* data, TimeResolution end) {
+  DFTRACER_LOG_DEBUG("dftracer.finalize_region_at");
+  end_region(data, true, end);
 }
 
 void finalize_region_cleanup(struct DFTracerData** data) {
@@ -463,6 +509,15 @@ void update_metadata_append_id(struct DFTracerData* data, const char* key,
                                const char* sub, uint64_t id) {
   if (data && data->profiler)
     static_cast<DFTracer*>(data->profiler)->append_id(key, sub, id);
+}
+
+TimeResolution dftracer_get_time(void) {
+  // Reading the clock must not start tracing with default settings.
+  auto dftracer = dftracer::Singleton<dftracer::DFTracerCore>::get_existing();
+  if (dftracer == nullptr || !dftracer->is_active()) return 0;
+  // DFTracerCore::get_time gives -1 before the logger is set up.
+  const TimeResolution now = dftracer->get_time();
+  return now == static_cast<TimeResolution>(-1) ? 0 : now;
 }
 
 TimeResolution get_time() {

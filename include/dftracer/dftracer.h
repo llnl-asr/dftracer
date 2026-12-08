@@ -172,7 +172,18 @@ class DFTracer {
 
   void finalize();
 
+  // A region of the given event type that started at `start_time`, a time
+  // from dftracer_get_time(); end it with finalize_at(end_time).
+  DFTracer(ConstEventNameType _name, const DFTracerEventType& event_type,
+           TimeResolution start_time);
+  // End the region at `end_time` instead of now. An end before the start
+  // gives a zero duration.
+  void finalize_at(TimeResolution end_time);
+
   ~DFTracer();
+
+ private:
+  void finish(bool at_given_time, TimeResolution end_time);
 };
 
 #define DFTRACER_CPP_INIT(log_file, data_dirs, process_id) \
@@ -257,6 +268,24 @@ struct DFTracerData* initialize_region(ConstEventNameType name,
 struct DFTracerData* initialize_typed_region(
     ConstEventNameType name, const struct DFTracerEventType* type);
 void finalize_region(struct DFTracerData* data);
+
+// The time now in trace time units (DFTRACER_TIME_METRIC), the unit of an
+// event's "ts" and "dur"; 0 when tracing is off.
+TimeResolution dftracer_get_time(void);
+// A region of the given event type (C_APP when NULL) that started at `start`,
+// a time from dftracer_get_time(). End it with finalize_region_at, or with
+// finalize_region to end it now. This writes events after the fact, such as
+// from profiler samples: such regions may be opened and closed in any order,
+// and each is written when it ends. Tags are set with update_metadata_*.
+// Calls on one region must not run at the same time, and the region must not
+// be used after it ends. A DF_METADATA_EVENT type has no times, so they are
+// ignored for it.
+struct DFTracerData* initialize_typed_region_at(
+    ConstEventNameType name, const struct DFTracerEventType* type,
+    TimeResolution start);
+// End a region at `end` instead of now. An end before the start gives a zero
+// duration.
+void finalize_region_at(struct DFTracerData* data, TimeResolution end);
 void finalize_region_cleanup(struct DFTracerData** data);
 void update_metadata_int(struct DFTracerData* data, const char* key, int value);
 void update_metadata_string(struct DFTracerData* data, const char* key,

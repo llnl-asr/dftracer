@@ -108,6 +108,16 @@ void test_c_region_tracing_typed() {
   DFTRACER_C_FUNCTION_END();
 }
 
+/* Test a region with explicit start and end times */
+void test_c_timed_region() {
+  static const struct DFTracerEventType r_type = {"R", 15, DF_DATA_EVENT, 1};
+  TimeResolution now = dftracer_get_time();
+  struct DFTracerData* data =
+      initialize_typed_region_at("timed_region", &r_type, now - 100);
+  update_metadata_string(data, "source", "samples");
+  finalize_region_at(data, now - 40);
+}
+
 /* Test C metadata */
 void test_c_metadata() {
   DFTRACER_C_FUNCTION_START();
@@ -169,11 +179,12 @@ int main(int argc, char* argv[]) {
   test_c_region_tracing();
   test_c_region_tracing_typed();
   test_c_io_operations(argv[1]);
+  test_c_timed_region();
 
   /* Finalize */
   DFTRACER_C_FINI();
 
-  printf("All C API tests completed successfully (16/16 APIs tested)\n");
+  printf("All C API tests completed successfully (19/19 APIs tested)\n");
 
   return 0;
 }

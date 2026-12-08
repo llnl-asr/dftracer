@@ -1,0 +1,53 @@
+/* Regions with explicit start and end times on the R layer, opened and closed
+ * out of time order as a sampling profiler writes them after the fact.
+ * Checked by test/check_timed_events_trace.py. */
+#include <dftracer/dftracer.h>
+#include <stdio.h>
+
+static const struct DFTracerEventType R_CALL = {"R", 15, DF_DATA_EVENT, 0};
+
+int main(void) {
+  TimeResolution before, after, t0;
+  struct DFTracerData *outer, *inner, *backwards, *probe, *untyped;
+  /* Reading the clock before init must not start tracing. */
+  if (dftracer_get_time() != 0) {
+    fprintf(stderr, "dftracer_get_time is not 0 before init\n");
+    return 1;
+  }
+  DFTRACER_C_INIT_NO_BIND(NULL, NULL, NULL);
+
+  before = dftracer_get_time();
+  probe = initialize_typed_region("probe", &R_CALL);
+  finalize_region(probe);
+  after = dftracer_get_time();
+  if (before == 0 || after < before) {
+    fprintf(stderr, "dftracer_get_time: before %llu after %llu\n", before,
+            after);
+    return 1;
+  }
+
+  /* All in the past, the outer region opened and closed first. */
+  t0 = before - 1000;
+  outer = initialize_typed_region_at("outer", &R_CALL, t0);
+  update_metadata_uint64(outer, "before", before);
+  update_metadata_uint64(outer, "after", after);
+  update_metadata_uint64(outer, "t0", t0);
+  update_metadata_append_string(outer, "stack", NULL, "main");
+  inner = initialize_typed_region_at("inner", &R_CALL, t0 + 10);
+  finalize_region_at(outer, t0 + 100);
+  update_metadata_string(inner, "fn", "f");
+  finalize_region_at(inner, t0 + 50);
+
+  backwards = initialize_typed_region_at("backwards", &R_CALL, t0 + 30);
+  finalize_region_at(backwards, t0 + 20);
+
+  untyped = initialize_typed_region_at("untyped", NULL, t0 + 5);
+  finalize_region_at(untyped, t0 + 7);
+
+  DFTRACER_C_FINI();
+  if (dftracer_get_time() != 0) {
+    fprintf(stderr, "dftracer_get_time is not 0 after finalize\n");
+    return 1;
+  }
+  return 0;
+}
