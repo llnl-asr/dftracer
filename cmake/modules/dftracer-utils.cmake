@@ -66,7 +66,7 @@ if(__GIT_EXECUTABLE)
       OUTPUT_STRIP_TRAILING_WHITESPACE)
     execute_process(
       COMMAND ${__GIT_EXECUTABLE} --git-dir "${__GIT_GIT_DIR}" describe
-      --abbrev=7 --always --dirty --tags
+      --abbrev=7 --always --dirty --tags --match "v*"
       WORKING_DIRECTORY "${__GIT_TOPLEVEL_DIR}"
       OUTPUT_VARIABLE __GIT_DESCRIBE_VERSION
       OUTPUT_STRIP_TRAILING_WHITESPACE)

@@ -119,4 +119,6 @@ script-files = [
 
 [tool.setuptools_scm]
 local_scheme = "no-local-version"
+# Only release tags: the GitHub prereleases add pre-<version> tags on develop.
+git_describe_command = "git describe --dirty --tags --long --match v*"
 write_to = "python/dftracer/_version.py"

@@ -1,0 +1,93 @@
+name: C/C++ package
+
+# The C/C++ install of DFTracer for programs that link libdftracer_core.so
+# without the Python wheel, such as the R package: headers and the library
+# with its dependency libraries, RUNPATH $ORIGIN, built on manylinux_2_28 like
+# the wheels. prerelease.yml and python-publish.yml call it and attach the
+# tarball to the GitHub release; a pull request that changes the packaging
+# only builds and tests it.
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'scripts/wheel/package_c.sh'
+      - 'scripts/wheel/test_c_package.sh'
+      - 'scripts/wheel/build_deps.sh'
+      - 'dependency/manifest.txt'
+      - 'include/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'VERSION'
+      - '.github/workflows/c-package.yml'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: 'The package version, such as 2.3.0.post17.dev0'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: c-package-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    name: C/C++ package ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: linux-x86_64
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the version
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+          DFTRACER_VERSION_SCHEME: postdev
+        run: |
+          version="$VERSION_INPUT"
+          if [ -z "$version" ]; then
+            version="$(scripts/wheel/build_wheels.sh --list | awk '/wheel version/ {print $NF}')"
+          fi
+          [ -n "$version" ] || { echo "::error::no version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TARBALL=dftracer-$version-${{ matrix.name }}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Cache the dependency prefix
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: c-package-deps-${{ matrix.arch }}-${{ hashFiles('dependency/manifest.txt', 'scripts/wheel/build_deps.sh') }}
+
+      - name: Build the package
+        run: |
+          mkdir -p .deps package
+          docker run --rm -v "$PWD:/project" -v "$PWD/.deps:/opt/dftracer-deps" -w /project \
+            -e DFTRACER_PACKAGE_VERSION="$VERSION" \
+            "quay.io/pypa/manylinux_2_28_${{ matrix.arch }}:2025.11.09-2" \
+            bash -c 'git config --global --add safe.directory /project &&
+                     scripts/wheel/package_c.sh "/project/package/$0"' "$TARBALL"
+          sudo chown -R "$(id -u):$(id -g)" .deps package build
+
+      # On the runner, not in the build container, so the package is shown
+      # to work on another distribution than the one it was built on.
+      - name: Test the package
+        run: scripts/wheel/test_c_package.sh "package/$TARBALL"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c-package-${{ matrix.name }}
+          path: package/*.tar.gz
+          if-no-files-found: error

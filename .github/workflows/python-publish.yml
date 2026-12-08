@@ -64,6 +64,13 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
+  c-package:
+    name: C/C++ package
+    needs: version
+    uses: ./.github/workflows/c-package.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
   sdist:
     name: Source distribution
     runs-on: ubuntu-24.04
@@ -115,3 +122,28 @@ jobs:
         with:
           user: __token__
           password: ${{ secrets.PYPI_TOKEN }}
+
+  # A published release gets the C/C++ package and its SHA256SUMS.
+  release-assets:
+    name: Attach the C/C++ package to the release
+    needs: c-package
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: c-package-*
+          path: package
+          merge-multiple: true
+
+      - name: Upload to the release
+        run: |
+          (cd package && sha256sum *.tar.gz > SHA256SUMS)
+          gh release upload "$TAG" package/* --clobber \
+            --repo "$GITHUB_REPOSITORY"

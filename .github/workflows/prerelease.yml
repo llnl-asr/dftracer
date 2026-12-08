@@ -26,6 +26,7 @@ on:
       - 'python/**'
       - 'dependency/**'
       - 'scripts/wheel/**'
+      - '.github/workflows/c-package.yml'
   workflow_dispatch:
 
 permissions:
@@ -108,6 +109,14 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
+  c-package:
+    name: C/C++ package
+    needs: check
+    if: needs.check.outputs.publish == 'true'
+    uses: ./.github/workflows/c-package.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+
   sdist:
     name: Source distribution
     needs: check
@@ -166,3 +175,68 @@ jobs:
           password: ${{ secrets.PYPI_TOKEN }}
           # A re-run of the same commit would otherwise fail on an existing file.
           skip-existing: true
+
+  # A GitHub prerelease for each develop commit, pre-<version>, with the C/C++
+  # package and its SHA256SUMS, and the moving develop-latest prerelease. Only
+  # the ten newest pre- releases are kept, with their tags. The version comes
+  # from v* tags only (setup.py, build_wheels.sh), so these tags do not change
+  # it. GITHUB_TOKEN events start no other workflow, so this does not trigger
+  # python-publish.yml.
+  github-prerelease:
+    name: GitHub prerelease
+    needs: [check, c-package, publish]
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: github-prerelease
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: c-package-*
+          path: package
+          merge-multiple: true
+
+      # A rerun replaces the assets of a prerelease that exists already.
+      - name: Create the prerelease
+        run: |
+          (cd package && sha256sum *.tar.gz > SHA256SUMS)
+          if gh release view "pre-$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "pre-$VERSION" package/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "pre-$VERSION" package/* --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "$VERSION (${GITHUB_SHA::8})" \
+              --notes "Built from $GITHUB_SHA on develop. PyPI version: $VERSION."
+          fi
+
+      # Only forward: a rerun of an older run never moves it back.
+      - name: Move develop-latest to this commit
+        run: |
+          current="$(gh release view develop-latest --repo "$GITHUB_REPOSITORY" \
+            --json targetCommitish --jq .targetCommitish 2>/dev/null || true)"
+          if [ -n "$current" ] && [ "$current" != "$GITHUB_SHA" ]; then
+            status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$current...$GITHUB_SHA" --jq .status)"
+            if [ "$status" != ahead ]; then
+              echo "develop-latest is at $current ($status), not moving it"
+              exit 0
+            fi
+          fi
+          gh release delete develop-latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          gh release create develop-latest package/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "develop-latest: $VERSION (${GITHUB_SHA::8})" \
+            --notes "Latest build of develop, from $GITHUB_SHA. PyPI version: $VERSION."
+
+      - name: Delete pre- releases beyond the ten newest
+        run: |
+          set -o pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("pre-")))] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' |
+            while read -r old; do gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes </dev/null; done
