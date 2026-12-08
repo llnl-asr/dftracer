@@ -76,12 +76,13 @@ if [ ! -f /usr/include/boost/interprocess/shared_memory_object.hpp ]; then
 fi
 
 # The prefix is usually a cache mounted from the host, so the stamp records which
-# manifest built it. Only dependency lines are hashed, so editing a comment does
-# not invalidate a good prefix.
-MANIFEST_ID="$(grep -vE '^[[:space:]]*(#|$)' "$MANIFEST" | sha256sum | cut -d" " -f1)"
+# manifest and which version of this script built it. Only the manifest's
+# dependency lines are hashed, so editing a comment there does not invalidate a
+# good prefix.
+MANIFEST_ID="$({ grep -vE '^[[:space:]]*(#|$)' "$MANIFEST"; cat "${BASH_SOURCE[0]}"; } | sha256sum | cut -d" " -f1)"
 if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$MANIFEST_ID" ]; then
   log "reusing dependencies already built in $PREFIX"
-  command -v ccache >/dev/null 2>&1 && ccache --show-stats 2>/dev/null | head -3
+  { ccache --show-stats 2>/dev/null | head -3; } || true
   exit 0
 fi
 if [ -f "$STAMP" ]; then
@@ -186,6 +187,17 @@ while read -r name tag url; do
   "$CMAKE" --build "$build" --parallel "$JOBS"
   log "installing $name into $PREFIX"
   "$CMAKE" --install "$build"
+  # The license and the source of each dependency, for packages that ship its
+  # binaries (package_c.sh).
+  lic="$PREFIX/share/licenses/$name"
+  mkdir -p "$lic"
+  find "$src" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \
+    -o -iname 'LGPL*' -o -iname 'NOTICE*' \) -exec cp {} "$lic/" \;
+  echo "$name $tag $url" >"$lic/SOURCE"
+  if [ "$name" = "gotcha" ]; then
+    echo "Built with the getpagesize declaration that" \
+      "scripts/wheel/build_deps.sh adds to src/libc_wrappers.h." >>"$lic/SOURCE"
+  fi
 done <"$MANIFEST"
 
 # The wheel build passes -D<pkg>_DIR=$PREFIX/lib64/cmake/<pkg>, a path it must
@@ -212,5 +224,5 @@ log "wrote $PREFIX/cmake-args.txt:"
 log "  $args"
 
 printf '%s\n' "$MANIFEST_ID" >"$STAMP"
-command -v ccache >/dev/null 2>&1 && ccache --show-stats 2>/dev/null | head -5
+{ ccache --show-stats 2>/dev/null | head -5; } || true
 log "done"

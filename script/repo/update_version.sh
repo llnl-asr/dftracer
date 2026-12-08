@@ -105,7 +105,7 @@ analyze_changes() {
     cd "${PROJECT_ROOT}"
     
     # Get the last tag
-    LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+    LAST_TAG=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo "")
     
     if [[ -z "${LAST_TAG}" ]]; then
         echo -e "${YELLOW}Warning: No previous tags found. Defaulting to patch bump.${NC}" >&2

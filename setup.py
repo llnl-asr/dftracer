@@ -60,7 +60,9 @@ def published_version() -> "str | None":
     from setuptools_scm import get_version
 
     version = get_version(root=str(here), version_scheme=myversion_func,
-                          local_scheme="no-local-version")
+                          local_scheme="no-local-version",
+                          git_describe_command="git describe --dirty --tags "
+                          "--long --match v*")
     return None if ".dev" in version else version
 
 
