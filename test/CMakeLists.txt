@@ -219,12 +219,22 @@ foreach(_lang c cpp)
     endif()
 endforeach()
 
+# Removes the traces of a test's earlier runs before it runs, so its checker
+# reads only the traces of this run.
+function(df_clean_traces test_name)
+    add_test(NAME clean_${test_name}
+        COMMAND sh -c "rm -f \"$1\"-*.pfw*" sh ${CMAKE_CURRENT_BINARY_DIR}/${test_name})
+    set_tests_properties(clean_${test_name} PROPERTIES FIXTURES_SETUP traces_${test_name})
+    set_tests_properties(${test_name} PROPERTIES FIXTURES_REQUIRED traces_${test_name})
+endfunction()
+
 # Regions with explicit start and end times, in the default and in ns units,
 # and with aggregation on.
 foreach(_variant US NS AGG)
     set(test_name test_timed_events_c_${_variant})
     df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_timed_events_c)
     set_common_properties(${test_name})
+    df_clean_traces(${test_name})
     set(_check_flags "")
     if(_variant STREQUAL "AGG")
         set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_ENABLE_AGGREGATION=1)

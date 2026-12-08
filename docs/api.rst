@@ -249,6 +249,7 @@ Additionally, if users pass NULL to process_id, then getpid() function would be 
 ``DFTRACER_C_INIT_NO_BIND`` takes the same arguments but intercepts no I/O library, so only the regions and functions the program marks are traced.
 A trace with fewer than 5 events is deleted at finalization, so that short helper processes leave no files.
 A program that only marks one or two regions therefore writes no trace.
+Values that describe the whole run, such as the input size, go in the ``app`` object of the trace's ``end`` record with ``set_app_metadata_int``, ``set_app_metadata_double`` or ``set_app_metadata_string``.
 
 .. code-block:: c
 
@@ -315,7 +316,7 @@ Set tags with the ``update_metadata_*`` calls between the two.
 
 .. code-block:: c
 
-    static const struct DFTracerEventType R_CALL = {"R", 15, DF_DATA_EVENT, 0};
+    static const struct DFTracerEventType R_CALL = {"R", DFTRACER_TRACE_TYPE_R, DF_DATA_EVENT, 0};
     TimeResolution t0 = dftracer_get_time();
     /* ... later, from the recorded samples ... */
     struct DFTracerData* outer = initialize_typed_region_at("f", &R_CALL, t0);

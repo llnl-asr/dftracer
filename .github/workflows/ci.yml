@@ -115,6 +115,7 @@ jobs:
             libyaml-cpp-dev \
             llvm-dev \
             llvm-15-dev \
+            locales \
             mpich \
             ninja-build \
             pkg-config \
@@ -124,6 +125,8 @@ jobs:
             software-properties-common \
             valgrind \
             wget
+          # test_timed_events_c checks app doubles under a decimal-comma locale.
+          sudo locale-gen de_DE.UTF-8
           cmake --version
           CMAKE_MIN_VERSION="3.24.0"
           CMAKE_VERSION="$(cmake --version | awk '/^cmake version/{print $3}')"
