@@ -1,3 +1,4 @@
+import json
 from time import sleep
 import torch
 
@@ -65,3 +66,19 @@ if __name__ == "__main__":
         assert (
             "HIP_RUNTIME_API" in data or "CUDA" in data
         ), "HIP_RUNTIME_API or CUDA not found in log file"
+    dispatches = 0
+    for line in data.splitlines():
+        line = line.strip().rstrip(",")
+        if '"cat":"KERNEL_DISPATCH"' not in line:
+            continue
+        event = json.loads(line)
+        if event.get("cat") != "KERNEL_DISPATCH":
+            continue
+        dispatches += 1
+        name = event["name"]
+        assert name, f"empty kernel name: {line}"
+        assert not name[0].isdigit(), f"kernel id left in name: {name}"
+        assert not name.endswith(".kd"), f".kd suffix left in name: {name}"
+        assert "kernel_id" in event["args"], f"no args.kernel_id: {line}"
+    if "HIP_RUNTIME_API" in data:
+        assert dispatches > 0, "HIP run traced no KERNEL_DISPATCH events"

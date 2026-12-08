@@ -129,8 +129,8 @@
        ? ((buffer) + (align) - ((uintptr_t)(buffer) & ((align) - 1))) \
        : (buffer))
 
-// Truncate long kernel/marker names, matching the HIP backend's behaviour so
-// both vendors produce comparably sized event names.
+// Truncate long kernel/marker names to keep event names short. The HIP backend
+// keeps the full mangled name.
 #define DFT_CUPTI_MAX_EVENT_NAME_LENGTH 64
 
 template <>
