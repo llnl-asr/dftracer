@@ -52,7 +52,11 @@ free-form and holds the sub-category within that layer.
  9         CPP_APP        C++ API (``DFTRACER_CPP_*``)
  10        MPI            MPI and MPI-IO interception (cat: MPIIO, or the
                           MPI function family: env, p2p, collective, ...)
- 11        CUDA           CUPTI (cat: the CUDA activity kind)
+ 11        PAPI           PAPI hardware counters
+ 12        OMNISTAT       dftracer_service Omnistat telemetry
+ 13        VARIORUM       dftracer_service Variorum power telemetry
+ 14        CUDA           CUPTI (cat: the CUDA activity kind)
+ 15        R              R API, through the C API with this layer
 ========  =============  ===================================================
 
 The numbering is append-only: values are never renumbered or reused, so a

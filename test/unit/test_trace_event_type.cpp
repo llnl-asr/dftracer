@@ -29,9 +29,10 @@ void test_wire_values_are_pinned() {
   DFT_CHECK(TRACE_TYPE_OMNISTAT == 12);
   DFT_CHECK(TRACE_TYPE_VARIORUM == 13);
   DFT_CHECK(TRACE_TYPE_CUDA == 14);
+  DFT_CHECK(TRACE_TYPE_R == 15);
 
   // MAX is a sentinel one past the last real type; it is never serialized.
-  DFT_CHECK(TRACE_TYPE_MAX == 15);
+  DFT_CHECK(TRACE_TYPE_MAX == 16);
 
   std::cout << "✓ Wire values pinned\n" << std::endl;
 }
@@ -54,6 +55,7 @@ void test_to_string_is_total_and_unique() {
   DFT_CHECK(std::string(to_string(TRACE_TYPE_OMNISTAT)) == "OMNISTAT");
   DFT_CHECK(std::string(to_string(TRACE_TYPE_VARIORUM)) == "VARIORUM");
   DFT_CHECK(std::string(to_string(TRACE_TYPE_CUDA)) == "CUDA");
+  DFT_CHECK(std::string(to_string(TRACE_TYPE_R)) == "R");
 
   // Every real type must map to a distinct name, so a name can be used to
   // identify a type without ambiguity.
