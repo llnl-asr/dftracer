@@ -253,6 +253,8 @@ A forked child does not write the C API regions that its parent had open at the 
 The child may call ``finalize_region`` or ``finalize_region_at`` on such a ``DFTracerData`` handle but must not call any ``update_metadata_*`` function on it, because another thread of the parent may have been updating it at the fork.
 A C++ ``DFTracer`` object that is still in scope in the child is written by both processes, so no thread of the parent may update it during the fork.
 Values that describe the whole run, such as the input size, go in the ``app`` object of the trace's ``end`` record with ``set_app_metadata_int``, ``set_app_metadata_double`` or ``set_app_metadata_string``.
+``mark_used(name)`` adds ``name`` to the ``used`` object of that record.
+A call to any of these before init does nothing.
 
 .. code-block:: c
 

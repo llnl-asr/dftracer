@@ -67,15 +67,16 @@ class DFTracerCore {
   // App-supplied metadata, folded into the "end" event at finalize() (see
   // DFTLogger::add_app_metadata). No-op if tracing isn't enabled.
   inline void set_app_metadata(const char* key, int64_t value) {
-    if (!is_active() || key == nullptr) return;
+    if (!is_active() || logger == nullptr || key == nullptr) return;
     logger->add_app_metadata(key, value);
   }
   inline void set_app_metadata(const char* key, double value) {
-    if (!is_active() || key == nullptr) return;
+    if (!is_active() || logger == nullptr || key == nullptr) return;
     logger->add_app_metadata(key, value);
   }
   inline void set_app_metadata(const char* key, const char* value) {
-    if (!is_active() || key == nullptr || value == nullptr) return;
+    if (!is_active() || logger == nullptr || key == nullptr || value == nullptr)
+      return;
     logger->add_app_metadata(key, std::string(value));
   }
 
@@ -83,7 +84,7 @@ class DFTracerCore {
   // folded into the "end" event's "used" object (see DFTLogger::mark_used).
   // No-op if tracing isn't enabled.
   inline void mark_used(const char* name) {
-    if (!is_active() || name == nullptr) return;
+    if (!is_active() || logger == nullptr || name == nullptr) return;
     logger->mark_used(name);
   }
 
@@ -99,9 +100,13 @@ class DFTracerCore {
     logger->log_record(record, fields, type);
   }
 
-  inline int enter_event() { return logger->enter_event(); }
+  inline int enter_event() {
+    return logger != nullptr ? logger->enter_event() : 0;
+  }
 
-  inline void exit_event() { logger->exit_event(); }
+  inline void exit_event() {
+    if (logger != nullptr) logger->exit_event();
+  }
 
   bool finalize();
 

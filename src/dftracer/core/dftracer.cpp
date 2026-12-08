@@ -580,45 +580,47 @@ void log_event(ConstEventNameType name, ConstEventNameType cat,
 
 extern "C" void set_app_metadata_int(const char* key, int value) {
   DFTRACER_LOG_DEBUG("dftracer.cpp.set_app_metadata_int");
-  auto dftracer = DFTRACER_MAIN_SINGLETON_PTR(ProfilerStage::PROFILER_OTHER,
-                                              ProfileType::PROFILER_ANY);
+  // Before init there is no trace to add to, and creating the core here
+  // would start tracing with default settings.
+  auto dftracer = dftracer::Singleton<dftracer::DFTracerCore>::get_existing();
   if (dftracer != nullptr)
     dftracer->set_app_metadata(key, (int64_t)value);
   else
-    DFTRACER_LOG_ERROR(
+    DFTRACER_LOG_DEBUG(
         "dftracer.cpp.set_app_metadata_int dftracer not initialized");
 }
 
 extern "C" void set_app_metadata_string(const char* key, const char* value) {
   DFTRACER_LOG_DEBUG("dftracer.cpp.set_app_metadata_string");
-  auto dftracer = DFTRACER_MAIN_SINGLETON_PTR(ProfilerStage::PROFILER_OTHER,
-                                              ProfileType::PROFILER_ANY);
+  // Before init there is no trace to add to, and creating the core here
+  // would start tracing with default settings.
+  auto dftracer = dftracer::Singleton<dftracer::DFTracerCore>::get_existing();
   if (dftracer != nullptr)
     dftracer->set_app_metadata(key, value);
   else
-    DFTRACER_LOG_ERROR(
+    DFTRACER_LOG_DEBUG(
         "dftracer.cpp.set_app_metadata_string dftracer not initialized");
 }
 
 extern "C" void set_app_metadata_double(const char* key, double value) {
   DFTRACER_LOG_DEBUG("dftracer.cpp.set_app_metadata_double");
-  auto dftracer = DFTRACER_MAIN_SINGLETON_PTR(ProfilerStage::PROFILER_OTHER,
-                                              ProfileType::PROFILER_ANY);
+  // Before init there is no trace to add to, and creating the core here
+  // would start tracing with default settings.
+  auto dftracer = dftracer::Singleton<dftracer::DFTracerCore>::get_existing();
   if (dftracer != nullptr)
     dftracer->set_app_metadata(key, value);
   else
-    DFTRACER_LOG_ERROR(
+    DFTRACER_LOG_DEBUG(
         "dftracer.cpp.set_app_metadata_double dftracer not initialized");
 }
 
 extern "C" void mark_used(const char* name) {
   DFTRACER_LOG_DEBUG("dftracer.cpp.mark_used");
-  auto dftracer = DFTRACER_MAIN_SINGLETON_PTR(ProfilerStage::PROFILER_OTHER,
-                                              ProfileType::PROFILER_ANY);
+  auto dftracer = dftracer::Singleton<dftracer::DFTracerCore>::get_existing();
   if (dftracer != nullptr)
     dftracer->mark_used(name);
   else
-    DFTRACER_LOG_ERROR("dftracer.cpp.mark_used dftracer not initialized");
+    DFTRACER_LOG_DEBUG("dftracer.cpp.mark_used dftracer not initialized");
 }
 
 void finalize() {

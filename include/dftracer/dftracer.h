@@ -51,7 +51,7 @@ void finalize();
 // trace's single "end" event at finalize(), alongside the effective
 // configuration and which instrumentation layers were used. Last write for a
 // given key wins; safe to call at any point before finalize(). No-op if
-// tracing isn't enabled.
+// tracing isn't enabled or not initialized yet.
 void set_app_metadata_int(const char* key, int value);
 void set_app_metadata_string(const char* key, const char* value);
 // A NaN or infinite value is written as null.
@@ -63,7 +63,7 @@ void set_app_metadata_double(const char* key, double value);
 // integrations that all log through the same TraceEventType — e.g. the
 // PyTorch profiler, torch.compile/dynamo, and the AI decorator framework all
 // log as PYTHON, so each calls this with its own name to tell them apart.
-// Idempotent; safe to call on every invocation.
+// Idempotent; safe to call on every invocation. No-op before init.
 void mark_used(const char* name);
 
 #ifdef __cplusplus

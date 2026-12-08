@@ -17,6 +17,15 @@ int main(void) {
     fprintf(stderr, "dftracer_get_time is not 0 before init\n");
     return 1;
   }
+  /* App metadata before init is dropped, and must not start tracing. */
+  set_app_metadata_double("early", 1.0);
+  set_app_metadata_int("early_int", 1);
+  set_app_metadata_string("early_str", "x");
+  mark_used("early_layer");
+  if (dftracer_get_time() != 0) {
+    fprintf(stderr, "a call before init started tracing\n");
+    return 1;
+  }
   DFTRACER_C_INIT_NO_BIND(NULL, NULL, NULL);
   /* A decimal comma must not reach the JSON (when the locale is there). */
   if (setlocale(LC_NUMERIC, "de_DE.UTF-8") == NULL)
