@@ -73,6 +73,8 @@ def check_file(f, aggregated):
         fail(f"{f}: inner args {events['inner']['args']}")
     if end is None or end["args"].get("used", {}).get("R") != 1:
         fail(f"{f}: end event does not list R as used: {end}")
+    if "early_layer" in end["args"].get("used", {}):
+        fail(f"{f}: mark_used before init reached the trace: {end}")
     app = end["args"].get("app")
     want_app = {"rate": 0.1, "neg": -2.5, "not_a_number": None, "inf": None,
                 "scale": 1e-300, "big": 1234567.890625}

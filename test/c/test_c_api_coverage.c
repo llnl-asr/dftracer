@@ -124,6 +124,7 @@ void test_c_app_metadata() {
   DFTRACER_C_APP_METADATA_INT("nx", 64);
   DFTRACER_C_APP_METADATA_STR("input_deck", "sedov.in");
   DFTRACER_C_APP_METADATA_DOUBLE("tolerance", 1e-6);
+  DFTRACER_C_MARK_USED("c_api_coverage");
 }
 
 /* Test C metadata */
