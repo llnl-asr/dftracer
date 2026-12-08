@@ -31,6 +31,10 @@ int main() {
     DFTRACER_CPP_TYPED_REGION(Lineage, step);
     DFTRACER_CPP_REGION_UPDATE(step, "i", i);
     profiler_step.append_id("relations", "used", uint64_t{0xabcdef} + i);
+    // A region is written once: these add no event and keep no args.
+    profiler_step.finalize();
+    profiler_step.finalize();
+    DFTRACER_CPP_REGION_UPDATE(step, "late", 1);
   }
   DFTRACER_CPP_FINI();
   return 0;

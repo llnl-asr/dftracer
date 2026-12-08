@@ -59,6 +59,12 @@ class Singleton {
     return instance.get();
   }
 
+  /** The instance if one was created and not finalized, else null. */
+  static T* get_existing() {
+    if (stop_flag()) return nullptr;
+    return instance_ref().get();
+  }
+
   /**
    * Operators
    */

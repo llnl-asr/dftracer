@@ -303,6 +303,34 @@ The name passed to the function should be unique in every scope.
       DFTRACER_C_FUNCTION_END(); // END FUNCTION foo.
     }
 
+Regions with explicit times
+****************************************
+
+A tool that builds events after the fact, such as from the samples of a sampling profiler, gives each region its own start and end time.
+``dftracer_get_time()`` returns the time now in trace time units (``DFTRACER_TIME_METRIC``), the unit of an event's ``ts`` and ``dur``.
+It returns 0 when tracing is off.
+``initialize_typed_region_at`` opens a region of an event type (``C_APP`` when the type is ``NULL``) at a given start time.
+``finalize_region_at`` ends it at a given end time and writes it.
+Set tags with the ``update_metadata_*`` calls between the two.
+
+.. code-block:: c
+
+    static const struct DFTracerEventType R_CALL = {"R", 15, DF_DATA_EVENT, 0};
+    TimeResolution t0 = dftracer_get_time();
+    /* ... later, from the recorded samples ... */
+    struct DFTracerData* outer = initialize_typed_region_at("f", &R_CALL, t0);
+    struct DFTracerData* inner = initialize_typed_region_at("g", &R_CALL, t0 + 10);
+    update_metadata_string(inner, "file", "script.R");
+    finalize_region_at(outer, t0 + 100);
+    finalize_region_at(inner, t0 + 50);
+
+Such regions can be opened and closed in any order, because each one is written with its own times when it ends.
+An end time before the start time gives a duration of 0.
+With ``DFTRACER_ENABLE_AGGREGATION``, short events of an aggregatable type are folded into rows per time interval and lose their own times, so the example type sets ``aggregatable`` to 0.
+For an aggregatable type, an event that ends after the rows of its interval were written adds a second row for that interval.
+``finalize_region`` also ends such a region, at the time now.
+In C++, the same is ``DFTracer(name, event_type, start)`` and ``finalize_at(end)``.
+
 ----------------------------------------
 DFTracer C/C++ Function Profiling using GCC
 ----------------------------------------

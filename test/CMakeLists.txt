@@ -51,6 +51,10 @@ add_dependencies(test_event_types_c ${PROJECT_NAME}_core_dbg)
 add_executable(test_event_types_cpp cpp/test_event_types.cpp)
 target_link_libraries(test_event_types_cpp ${PROJECT_NAME}_core_dbg)
 add_dependencies(test_event_types_cpp ${PROJECT_NAME}_core_dbg)
+# Regions with explicit times on the R layer; see check_timed_events_trace.py
+add_executable(test_timed_events_c c/test_timed_events.c)
+target_link_libraries(test_timed_events_c ${PROJECT_NAME}_core_dbg)
+add_dependencies(test_timed_events_c ${PROJECT_NAME}_core_dbg)
 # A provenance-style API on dftracer's public API (C and C++); see
 # check_prov_style_trace.py
 add_executable(test_prov_style_c c/test_prov_style.c)
@@ -211,6 +215,27 @@ foreach(_lang c cpp)
         df_add_test(check_${test_name} ${DFTRACER_TRACE_CHECK_PYTHON}
             ${CMAKE_CURRENT_SOURCE_DIR}/check_event_types_trace.py
             "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw*")
+        set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
+    endif()
+endforeach()
+
+# Regions with explicit start and end times, in the default and in ns units,
+# and with aggregation on.
+foreach(_variant US NS AGG)
+    set(test_name test_timed_events_c_${_variant})
+    df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_timed_events_c)
+    set_common_properties(${test_name})
+    set(_check_flags "")
+    if(_variant STREQUAL "AGG")
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_ENABLE_AGGREGATION=1)
+        set(_check_flags "--aggregated")
+    else()
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_TIME_METRIC=${_variant})
+    endif()
+    if(DFTRACER_TRACE_CHECK_PYTHON)
+        df_add_test(check_${test_name} ${DFTRACER_TRACE_CHECK_PYTHON}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_timed_events_trace.py
+            "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw*" ${_check_flags})
         set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
     endif()
 endforeach()
@@ -1194,11 +1219,12 @@ set_common_properties(${test_name})
 # - test_c_function_tracing: 1 function
 # - test_c_region_tracing: 2 regions
 # - test_c_io_operations: ~8 I/O calls (open, write, read, lseek, close, fopen, fread, fclose, unlink)
-# Total: 32 lines
+# - test_c_timed_region: 1 region
+# Total: 33 lines
 # check_file.sh counts every line: keep out the FS records, which depend on
 # where the tree is (they are checked by test_cpp_fs_metadata).
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_ENABLE_FS_METADATA=0)
-df_add_test(check_file_exists_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_file.sh ${CMAKE_CURRENT_BINARY_DIR}/${test_name}* 32)
+df_add_test(check_file_exists_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_file.sh ${CMAKE_CURRENT_BINARY_DIR}/${test_name}* 33)
 set_tests_properties(check_file_exists_${test_name} PROPERTIES DEPENDS ${test_name})
 
 # ########################################################################

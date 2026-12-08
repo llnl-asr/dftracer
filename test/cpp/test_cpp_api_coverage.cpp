@@ -55,6 +55,16 @@ void test_region_tracing() {
   }
 }
 
+// Test a region with explicit start and end times
+void test_timed_region() {
+  static const DFTracerEventType r_type{"R", TraceEventType::TRACE_TYPE_R,
+                                        DF_DATA_EVENT, 1};
+  const TimeResolution now = dftracer_get_time();
+  DFTracer region("timed_region", r_type, now - 100);
+  region.update("source", "samples");
+  region.finalize_at(now - 40);
+}
+
 // Test metadata APIs
 void test_metadata() {
   DFTRACER_CPP_FUNCTION();
@@ -116,6 +126,7 @@ int main(int argc, char* argv[]) {
   test_function_tracing();
   test_region_tracing();
   test_io_operations(argv[1]);
+  test_timed_region();
 
   // Finalize
   DFTRACER_CPP_FINI();
