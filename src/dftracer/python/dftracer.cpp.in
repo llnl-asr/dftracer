@@ -5,21 +5,16 @@ void initialize(const char *log_file, const char *data_dirs, int process_id) {
   auto conf =
       dftracer::Singleton<dftracer::ConfigurationManager>::get_instance();
   DFTRACER_LOG_DEBUG("py.initialize", "");
-  dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
-      ProfilerStage::PROFILER_INIT, ProfileType::PROFILER_PY_APP, log_file,
-      data_dirs, &process_id);
+  dftracer::CoreLifecycle::acquire(ProfilerStage::PROFILER_INIT,
+                         ProfileType::PROFILER_PY_APP, log_file, data_dirs,
+                         &process_id);
 }
 
 TimeResolution get_time() {
   DFTRACER_LOG_DEBUG("py.get_time", "");
-  auto dftracer_inst =
-      dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
-          ProfilerStage::PROFILER_OTHER, ProfileType::PROFILER_PY_APP);
-  if (dftracer_inst != nullptr)
-    return dftracer_inst->get_time();
-  else
-    DFTRACER_LOG_DEBUG("py.get_time dftracer not initialized", "");
-  return 0;
+  // Reading the clock must not start the core that a later C, C++ or Python
+  // init in this process would then join with default settings.
+  return dftracer::CoreLifecycle::clock_now();
 }
 
 // Generic config lookup by the same key names used for the DFTRACER_* env
@@ -117,7 +112,7 @@ void log_event(
     args->set(py::str(item.first).cast<std::string>(),
               RawJson(py_list_json(item.second)));
   auto dftracer_inst =
-      dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
+      dftracer::CoreLifecycle::instance(
           ProfilerStage::PROFILER_OTHER, ProfileType::PROFILER_PY_APP);
   if (dftracer_inst != nullptr)
     dftracer_inst->log(name, cat, TraceEventType::TRACE_TYPE_PYTHON,
@@ -130,7 +125,7 @@ void log_event(
 void log_metadata_event(std::string key, std::string value, py::dict fields) {
   DFTRACER_LOG_DEBUG("py.log_metadata_event", "");
   auto dftracer_inst =
-      dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
+      dftracer::CoreLifecycle::instance(
           ProfilerStage::PROFILER_OTHER, ProfileType::PROFILER_PY_APP);
   if (dftracer_inst == nullptr) {
     DFTRACER_LOG_DEBUG("py.log_metadata_event dftracer not initialized", "");
@@ -159,8 +154,11 @@ void log_metadata_event(std::string key, std::string value, py::dict fields) {
 
 void set_app_metadata_int(std::string key, int value) {
   DFTRACER_LOG_DEBUG("py.set_app_metadata_int", "");
+  // Ignored before an init, as in C: creating the core here would give it
+  // default settings that a later init of another library must keep.
+  if (!dftracer::CoreLifecycle::exists()) return;
   auto dftracer_inst =
-      dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
+      dftracer::CoreLifecycle::instance(
           ProfilerStage::PROFILER_OTHER, ProfileType::PROFILER_PY_APP);
   if (dftracer_inst != nullptr)
     dftracer_inst->set_app_metadata(key.c_str(), (int64_t)value);
@@ -170,8 +168,11 @@ void set_app_metadata_int(std::string key, int value) {
 
 void set_app_metadata_string(std::string key, std::string value) {
   DFTRACER_LOG_DEBUG("py.set_app_metadata_string", "");
+  // Ignored before an init, as in C: creating the core here would give it
+  // default settings that a later init of another library must keep.
+  if (!dftracer::CoreLifecycle::exists()) return;
   auto dftracer_inst =
-      dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
+      dftracer::CoreLifecycle::instance(
           ProfilerStage::PROFILER_OTHER, ProfileType::PROFILER_PY_APP);
   if (dftracer_inst != nullptr)
     dftracer_inst->set_app_metadata(key.c_str(), value.c_str());
@@ -182,8 +183,11 @@ void set_app_metadata_string(std::string key, std::string value) {
 
 void mark_used(std::string name) {
   DFTRACER_LOG_DEBUG("py.mark_used", "");
+  // Ignored before an init, as in C: creating the core here would give it
+  // default settings that a later init of another library must keep.
+  if (!dftracer::CoreLifecycle::exists()) return;
   auto dftracer_inst =
-      dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
+      dftracer::CoreLifecycle::instance(
           ProfilerStage::PROFILER_OTHER, ProfileType::PROFILER_PY_APP);
   if (dftracer_inst != nullptr)
     dftracer_inst->mark_used(name.c_str());
@@ -194,31 +198,27 @@ void mark_used(std::string name) {
 int enter_event() {
   DFTRACER_LOG_DEBUG("py.enter_event", "");
   auto dftracer_inst =
-      dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
+      dftracer::CoreLifecycle::instance(
           ProfilerStage::PROFILER_OTHER, ProfileType::PROFILER_PY_APP);
-  return dftracer_inst->enter_event();
+  // Null after the last finalize.
+  return dftracer_inst != nullptr ? dftracer_inst->enter_event() : 0;
 }
 
 void exit_event() {
   DFTRACER_LOG_DEBUG("py.exit_event", "");
   auto dftracer_inst =
-      dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
+      dftracer::CoreLifecycle::instance(
           ProfilerStage::PROFILER_OTHER, ProfileType::PROFILER_PY_APP);
-  dftracer_inst->exit_event();
+  if (dftracer_inst != nullptr) dftracer_inst->exit_event();
 }
 
 void finalize() {
   DFTRACER_LOG_DEBUG("py.finalize", "");
-  auto conf =
-      dftracer::Singleton<dftracer::ConfigurationManager>::get_instance();
-  // if (conf->init_type == ProfileInitType::PROFILER_INIT_FUNCTION) {
-  auto dftracer_inst =
-      dftracer::Singleton<dftracer::DFTracerCore>::get_instance(
-          ProfilerStage::PROFILER_FINI, ProfileType::PROFILER_PY_APP);
-  if (dftracer_inst != nullptr) {
-    dftracer_inst->finalize();
-  }
-  //}
+  // Only the last holder stops the core; the others drop their reference.
+  dftracer::CoreLifecycle::finalize();
   DFTRACER_LOG_INFO("Finalized Py Binding", "");
 }
+
+// True while DFTracer records events (see dftracer_is_active).
+bool is_active() { return dftracer::CoreLifecycle::running(); }
 }  // namespace dftracer

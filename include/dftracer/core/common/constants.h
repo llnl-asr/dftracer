@@ -8,6 +8,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Set when several libraries in one process can share one running DFTracer:
+// each initialize_main or initialize_no_bind takes a reference and each
+// finalize drops one; only the last finalize stops tracing. An init that
+// joins a running DFTracer keeps the first init's log file, data dirs and
+// mode, and logs a warning if it asked for others. dftracer_is_active tells
+// whether DFTracer runs.
+#define DFTRACER_HAS_SHARED_INIT 1
+
 #define DFTRACER_CONFIGURATION "DFTRACER_CONFIGURATION"
 #define DFTRACER_ENABLE "DFTRACER_ENABLE"
 #define DFTRACER_GOTCHA_PRIORITY "DFTRACER_GOTCHA_PRIORITY"

@@ -66,6 +66,10 @@ add_dependencies(test_timed_events_c ${PROJECT_NAME}_core_dbg)
 add_executable(test_fork_regions_c c/test_fork_regions.c)
 target_link_libraries(test_fork_regions_c ${PROJECT_NAME}_core_dbg)
 add_dependencies(test_fork_regions_c ${PROJECT_NAME}_core_dbg)
+# Two libraries sharing one DFTracer; see check_shared_init_trace.py
+add_executable(test_shared_init_c c/test_shared_init.c)
+target_link_libraries(test_shared_init_c ${PROJECT_NAME}_core_dbg pthread)
+add_dependencies(test_shared_init_c ${PROJECT_NAME}_core_dbg)
 # A provenance-style API on dftracer's public API (C and C++); see
 # check_prov_style_trace.py
 add_executable(test_prov_style_c c/test_prov_style.c)
@@ -280,6 +284,50 @@ if(DFTRACER_TRACE_CHECK_PYTHON)
         "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw*")
     set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
 endif()
+
+# Two libraries in one process, each with its own init and finalize, share
+# one DFTracer; no event of either is lost. Cases A, B, C, F (a fork while
+# both hold it), P and R (under LD_PRELOAD), T (threads) and Z (a finalize
+# before any init) are in test_shared_init.c; S (a Python child started with
+# "spawn") and M (Python and C in one process) are in py/test_shared_init.py.
+set(_shared_init_cases A B C F P R T Z)
+foreach(_case IN LISTS _shared_init_cases)
+    set(_shared_init_cmd_${_case} ${CMAKE_BINARY_DIR}/bin/test_shared_init_c ${_case})
+endforeach()
+if(DFTRACER_BUILD_PYTHON_BINDINGS AND DEFINED DFTRACER_PYTHON_EXE
+        AND NOT "${DFTRACER_PYTHON_EXE}" STREQUAL "")
+    list(APPEND _shared_init_cases S M)
+    foreach(_case S M)
+        set(_shared_init_cmd_${_case} ${DFTRACER_PYTHON_EXE} ${CMAKE_CURRENT_SOURCE_DIR}/py/test_shared_init.py ${_case})
+    endforeach()
+endif()
+foreach(_case IN LISTS _shared_init_cases)
+    set(test_name test_shared_init_${_case})
+    df_add_test(${test_name} ${_shared_init_cmd_${_case}})
+    set_common_properties(${test_name})
+    if(_case MATCHES "^[PR]$")
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=PRELOAD)
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT LD_PRELOAD=${DFTRACER_TEST_PRELOAD_DIR}libdftracer_preload_dbg.so)
+    else()
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+    endif()
+    if(_case MATCHES "^[SM]$")
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT PYTHONPATH=$ENV{PYTHONPATH}:${CMAKE_SOURCE_DIR}/venv/${DFTRACER_LIBDIR})
+    endif()
+    if(_case STREQUAL "S")
+        # "spawn" forks a helper that execs the child: the service keeps the
+        # helper's events, the in-process trace loses them at the exec, so its
+        # twin checks only that it finishes.
+        set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
+    endif()
+    df_clean_traces(${test_name})
+    if(DFTRACER_TRACE_CHECK_PYTHON)
+        df_add_test(check_${test_name} ${DFTRACER_TRACE_CHECK_PYTHON}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_shared_init_trace.py
+            "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw*" ${_case})
+        set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
+    endif()
+endforeach()
 
 set(test_name test_cpp_basic_only)
 df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_cpp ${CMAKE_CURRENT_BINARY_DIR}/data)

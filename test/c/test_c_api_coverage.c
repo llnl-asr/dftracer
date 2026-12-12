@@ -16,6 +16,10 @@
 
 #include "ignore_result.h"
 
+#ifndef DFTRACER_HAS_SHARED_INIT
+#error "dftracer.h must define DFTRACER_HAS_SHARED_INIT"
+#endif
+
 /* Helper function for sleeping */
 static void sleep_ms(int milliseconds) {
   struct timespec ts;

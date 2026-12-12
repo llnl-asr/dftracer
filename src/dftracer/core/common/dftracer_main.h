@@ -21,14 +21,28 @@
 #include <dftracer/core/df_logger.h>
 #include <execinfo.h>
 
+#include <atomic>
 #include <csignal>
 #include <cstring>
 #include <stdexcept>
 #include <thread>
 
 namespace dftracer {
+class CoreLifecycle;
 class DFTracerCore {
  private:
+  friend class CoreLifecycle;
+  // The shared-init state of CoreLifecycle, kept after the core stops
+  // (Singleton::get_stored). Changed under g_core_lock (globals.h), except on
+  // the exit and signal paths, which use only these atomics.
+  // The holders of the core.
+  std::atomic<int> holders{0};
+  // References that no finalize drops: 1 while preload holds the core, so a
+  // finalize without an init in the app cannot stop tracing under preload.
+  std::atomic<int> pinned{0};
+  // Claimed by the one caller that stops the core (see claim_shutdown): no
+  // init may join the core after that.
+  std::atomic<bool> stopping{false};
   std::string log_file;
   std::string log_file_prefix;
   std::string data_dirs;
@@ -115,9 +129,15 @@ class DFTracerCore {
     if (is_initialized && logger != nullptr) logger->flush();
   }
 
+  /** True while events are recorded: initialized, enabled, not finalized. */
+  bool is_running() const { return is_initialized && conf->enable; }
+  /** True when the core intercepts I/O (initialize_main), not only regions. */
+  bool binds() const { return bind; }
+
   void initialize() {}
   ~DFTracerCore() { DFTRACER_LOG_DEBUG("Destructing DFTracerCore"); }
 };
+
 }  // namespace dftracer
 
 #define DFTRACER_MAIN_SINGLETON_INIT(stage, type, ...)                   \

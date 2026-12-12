@@ -2,6 +2,7 @@
 // Created by haridev on 10/8/23.
 //
 #include <dftracer/core/common/dftracer_main.h>
+#include <dftracer/core/common/globals.h>
 #include <dftracer/core/finstrument/functions.h>
 #include <dftracer/core/utils/posix_bypass.h>
 #include <dftracer/core/utils/stdio_bypass.h>
@@ -17,20 +18,6 @@ void dft_flush() {
   auto dftracer = DFTRACER_MAIN_SINGLETON(ProfilerStage::PROFILER_FINI,
                                           ProfileType::PROFILER_ANY);
   if (dftracer != nullptr) dftracer->flush();
-}
-
-void dft_finalize(bool force) {
-  DFTRACER_LOG_DEBUG("DFTracerCore.dft_finalize");
-  auto conf =
-      dftracer::Singleton<dftracer::ConfigurationManager>::get_instance();
-  if (force || conf->init_type == ProfileInitType::PROFILER_INIT_FUNCTION) {
-    auto dftracer = DFTRACER_MAIN_SINGLETON(ProfilerStage::PROFILER_FINI,
-                                            ProfileType::PROFILER_ANY);
-    if (dftracer != nullptr) {
-      dftracer->finalize();
-      dftracer::Singleton<dftracer::DFTracerCore>::finalize();
-    }
-  }
 }
 
 dftracer::DFTracerCore::DFTracerCore(ProfilerStage stage, ProfileType type,
@@ -117,6 +104,7 @@ void dftracer::DFTracerCore::log_metadata(ConstEventNameType key,
 bool dftracer::DFTracerCore::finalize() {
   DFTRACER_LOG_DEBUG("DFTracerCore::finalize");
   if (this->is_initialized && conf->enable) {
+    g_core_running.store(false);
     DFTRACER_LOG_INFO("Calling finalize on pid %d", this->process_id);
     auto trie = dftracer::Singleton<Trie>::get_instance();
     if (trie != nullptr) {
@@ -437,6 +425,8 @@ void dftracer::DFTracerCore::initialize(bool _bind, const char* _log_file,
       });
     });
     is_initialized = true;
+    if (conf->enable) g_clock_started.store(true);
+    g_core_running.store(conf->enable);
   }
 }
 

@@ -1142,6 +1142,7 @@ else()
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/utils/posix_bypass.cpp
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/utils/stdio_bypass.cpp
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/dftracer.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/common/core_lifecycle.cpp
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/common/dftracer_main.cpp
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/common/event_loop.cpp
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/utils/configuration_manager.cpp
@@ -1203,7 +1204,9 @@ else()
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/finstrument/functions.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/brahma/posix.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/brahma/stdio.h
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/common/core_lifecycle.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/common/dftracer_main.h
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/common/globals.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/common/logging.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/common/tracer_scope.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/common/event_loop.h

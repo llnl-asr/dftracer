@@ -39,6 +39,9 @@ extern "C" {
 #endif
 void initialize_main(const char* log_file, const char* data_dirs,
                      int* process_id);
+// 1 while DFTracer is initialized, enabled and not finalized, else 0. Does
+// not start DFTracer.
+int dftracer_is_active(void);
 // Register an event type up front, e.g. before events of its layer are logged
 // by other means (see DFTracerEventType).
 void dftracer_register_event_type(const struct DFTracerEventType* type);
@@ -271,6 +274,8 @@ struct DFTracerData {
 };
 
 __attribute__((unused)) static ConstEventNameType C_LOG_CATEGORY = "C_APP";
+// The name and category are kept by pointer and must stay valid until the
+// region ends, and so must the library that owns them.
 struct DFTracerData* initialize_region(ConstEventNameType name,
                                        ConstEventNameType cat, int event_type);
 // A region of the given event type (see DFTracerEventType).

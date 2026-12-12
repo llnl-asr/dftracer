@@ -7,6 +7,7 @@
 
 #include <dftracer/core/common/logging.h>
 
+#include <atomic>
 #include <iostream>
 #include <memory>
 #include <utility>
@@ -39,9 +40,18 @@ class Singleton {
     if (stop_creating_instances) return nullptr;
     if (instance == nullptr) {
       instance = std::make_shared<T>(std::forward<Args>(args)...);
+      published_ref().store(true, std::memory_order_release);
     }
 
     return instance;
+  }
+
+  /**
+   * True once get_instance has stored the instance. Safe to read from any
+   * thread, unlike the instance itself while another thread creates it.
+   */
+  static bool is_published() {
+    return published_ref().load(std::memory_order_acquire);
   }
 
   /**
@@ -58,6 +68,12 @@ class Singleton {
       return get_instance(std::forward<Args>(args)...).get();
     return instance.get();
   }
+
+  /**
+   * The instance if one was created, also after finalize, else null. For
+   * state that a stop and a fork handler use while the instance stops.
+   */
+  static T* get_stored() { return instance_ref().get(); }
 
   /** The instance if one was created and not finalized, else null. */
   static T* get_existing() {
@@ -79,6 +95,12 @@ class Singleton {
   static std::shared_ptr<T>& instance_ref() {
     static auto* singleton_instance = new std::shared_ptr<T>();
     return *singleton_instance;
+  }
+
+  // Constant initialized, so reading it never waits on a static guard.
+  static std::atomic<bool>& published_ref() {
+    static std::atomic<bool> published{false};
+    return published;
   }
 
   static bool& stop_flag() {

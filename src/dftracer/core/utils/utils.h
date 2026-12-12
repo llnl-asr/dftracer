@@ -29,6 +29,8 @@
 #include <string>
 #include <vector>
 
+// Waits a short time if another thread runs the last finalize, so it can
+// write the trace.
 void dft_finalize(bool force = false);
 // Write out everything buffered so far, without stopping tracing.
 void dft_flush();
