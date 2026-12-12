@@ -111,6 +111,8 @@ echo "none: no module hooks; needs" $needed
 
 # Trace a read of a file in the data dir with a composed library in place of
 # the built one; the open and the read must be in the trace.
+# LD_PRELOAD splits at spaces, so it names the library and LD_LIBRARY_PATH
+# (which has its folder) finds it.
 preload="$(dirname "$built")/libdftracer_preload.so"
 trace_with() {
   local name=$1 lib=$2 out="$work/trace-$1"
@@ -119,7 +121,7 @@ trace_with() {
   (cd "$out" && DFTRACER_ENABLE=1 DFTRACER_INIT=PRELOAD DFTRACER_ENABLE_AGGREGATION=0 \
     DFTRACER_LOG_FILE="$out/trace" DFTRACER_DATA_DIR="$out/data" \
     LD_LIBRARY_PATH="$(dirname "$lib"):$(dirname "$built")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    LD_PRELOAD="$preload" cat "$out/data/file" >/dev/null) || {
+    LD_PRELOAD="$(basename "$preload")" cat "$out/data/file" >/dev/null) || {
     echo "FAIL $name: traced program failed" >&2; status=1; return; }
   local events
   events=$(zcat -f "$out"/trace*.pfw* 2>/dev/null | grep '"cat":"POSIX"' |

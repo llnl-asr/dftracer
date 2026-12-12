@@ -1,5 +1,12 @@
 #!/bin/bash
-files=$1
+# Usage: check_file.sh <trace-glob> <expected-lines>
+# The folder part of the glob may hold spaces; only the file name is a pattern.
+shopt -s nullglob
+pattern=$(basename -- "$1")
+IFS=  # glob the pattern, but split it at no space
+files=("$(dirname -- "$1")"/$pattern)
+unset IFS
+shopt -u nullglob
 get_file_content() {
   local file="$1"
   if [[ "${file##*.}" == "pfw" ]]; then
@@ -13,20 +20,20 @@ get_file_content() {
 
 expected_lines=$2
 echo "get_file_content $1  | wc -l"
-for file in $(ls $files); do
+for file in "${files[@]}"; do
   echo file:$file
   num_posix_lines=$(get_file_content "$file" | wc -l 2> /dev/null)
 done
 echo $num_posix_lines
 if [[ "$num_posix_lines" -ne "$expected_lines" ]]; then
-  for file in $(ls $files); do
+  for file in "${files[@]}"; do
     echo file:$file
     get_file_content "$file" 
   done
-  rm -r $1 2> /dev/null
+  rm -r -- "${files[@]}" 2> /dev/null
   exit 1
 else
-  for file in $(ls $files); do
+  for file in "${files[@]}"; do
   echo file:$file
     if jq --slurp -e >/dev/null 2>&1 <<< `get_file_content "$file" | grep -v "Binary"  | awk '{$1=$1;print}'`; then
       echo "Parsed JSON successfully and got something other than false/null";
@@ -38,4 +45,4 @@ else
     fi
   done
 fi
-rm -r $1 2> /dev/null
+rm -r -- "${files[@]}" 2> /dev/null

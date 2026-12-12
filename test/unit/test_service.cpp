@@ -34,6 +34,15 @@ std::string service_binary() {
   return bin_dir.substr(0, slash_pos) + "/dftracer_service";
 }
 
+// A path quoted for sh, so system() keeps it whole when it holds a space.
+std::string sh_quote(const std::string& s) {
+  std::string out = "'";
+  for (char c : s) {
+    out += (c == '\'') ? std::string("'\\''") : std::string(1, c);
+  }
+  return out + "'";
+}
+
 class EnvGuard {
  public:
   EnvGuard(std::initializer_list<std::pair<const char*, std::string>> vars) {
@@ -473,13 +482,13 @@ void test_proc_telemetry_generation_smoke() {
   std::remove(expected_trace.c_str());
 
   // The service's .pid and .log go next to its trace, from the same prefix.
-  std::string start_cmd = service_bin + " start";
+  std::string start_cmd = sh_quote(service_bin) + " start";
   DFT_CHECK(system(start_cmd.c_str()) == 0);
 
   std::this_thread::sleep_for(std::chrono::milliseconds(1200));
 
   DFT_CHECK(std::ifstream(pid_path).good());
-  std::string stop_cmd = service_bin + " stop";
+  std::string stop_cmd = sh_quote(service_bin) + " stop";
   DFT_CHECK(system(stop_cmd.c_str()) == 0);
 
   DFT_CHECK(wait_for(
@@ -530,9 +539,9 @@ void test_run_wait_stop_smoke() {
 
   // The service starts late, so `wait` has to wait for it.
   const std::string run_cmd =
-      "(sleep 1; exec " + service_bin + " run) >/dev/null 2>&1 &";
+      "(sleep 1; exec " + sh_quote(service_bin) + " run) >/dev/null 2>&1 &";
   DFT_CHECK(system(run_cmd.c_str()) == 0);
-  DFT_CHECK(system((service_bin + " wait").c_str()) == 0);
+  DFT_CHECK(system((sh_quote(service_bin) + " wait").c_str()) == 0);
 
   pid_t pid = 0;
   {
@@ -541,7 +550,7 @@ void test_run_wait_stop_smoke() {
   }
   DFT_CHECK(pid > 0 && kill(pid, 0) == 0);
 
-  DFT_CHECK(system((service_bin + " stop").c_str()) == 0);
+  DFT_CHECK(system((sh_quote(service_bin) + " stop").c_str()) == 0);
   for (int i = 0; i < 200 && process_running(pid); ++i)
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   DFT_CHECK(!process_running(pid));
@@ -572,7 +581,7 @@ void test_ring_reserved_at_start() {
   setenv("DFTRACER_PC_BLOCKS", "256", 1);
   setenv("DFTRACER_PC_BLOCK_SIZE", "1048576", 1);
 
-  DFT_CHECK(system((service_bin + " start").c_str()) == 0);
+  DFT_CHECK(system((sh_quote(service_bin) + " start").c_str()) == 0);
   const std::string path = "/dev/shm" + shm;
   const long long ring = 256LL << 20;
   long long reserved = 0;
@@ -584,7 +593,7 @@ void test_ring_reserved_at_start() {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
   DFT_CHECK(reserved >= ring);
-  DFT_CHECK(system((service_bin + " stop").c_str()) == 0);
+  DFT_CHECK(system((sh_quote(service_bin) + " stop").c_str()) == 0);
 }
 
 int main() {

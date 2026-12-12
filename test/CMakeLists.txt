@@ -1,4 +1,9 @@
 set_property(GLOBAL PROPERTY COVERAGE_FILES "")
+if(CMAKE_BINARY_DIR MATCHES " ")
+    message(WARNING "[DFTRACER] The build folder has a space, so the tests that "
+                    "set LD_PRELOAD to a library in it fail: the loader splits "
+                    "LD_PRELOAD at spaces.")
+endif()
 include_directories(${DFTRACER_PROJECT_DIR}/include)
 
 set(DFTRACER_TEST_LOG_LEVEL "INFO" CACHE STRING "DFTracer log level for CTest runs")
@@ -165,12 +170,12 @@ set(_args_cmd_c "${CMAKE_BINARY_DIR}/bin/test_args_c")
 set(_args_cmd_cpp "${CMAKE_BINARY_DIR}/bin/test_args_cpp")
 set(_args_langs c cpp)
 if(DEFINED DFTRACER_PYTHON_EXE AND NOT "${DFTRACER_PYTHON_EXE}" STREQUAL "")
-    set(_args_cmd_py "${DFTRACER_PYTHON_EXE} ${CMAKE_CURRENT_SOURCE_DIR}/py/test_args.py")
+    # Lists, not one string to split, so a path with a space stays whole.
+    set(_args_cmd_py ${DFTRACER_PYTHON_EXE} "${CMAKE_CURRENT_SOURCE_DIR}/py/test_args.py")
     list(APPEND _args_langs py)
 endif()
 foreach(_lang IN LISTS _args_langs)
-    set(_cmd "${_args_cmd_${_lang}}")
-    separate_arguments(_cmd)
+    set(_cmd ${_args_cmd_${_lang}})
     set(test_name test_args_${_lang})
     df_add_test(${test_name} ${_cmd})
     set_common_properties(${test_name})

@@ -3,11 +3,25 @@
 # Each regex must match at least one event "name" in the newest trace, or
 # exactly <count> events when =<count> is given. Earlier runs in the same build
 # directory leave their own trace files, so only the newest one is read.
-files=$(ls -t $1 | head -n 1)
+# The folder part of the glob may hold spaces; only the file name is a pattern.
+shopt -s nullglob
+pattern=$(basename -- "$1")
+IFS=  # glob the pattern, but split it at no space
+matches=("$(dirname -- "$1")"/$pattern)
+unset IFS
+shopt -u nullglob
+files=()
+if [[ ${#matches[@]} -gt 0 ]]; then
+  newest=${matches[0]}
+  for file in "${matches[@]}"; do
+    [[ "$file" -nt "$newest" ]] && newest=$file
+  done
+  files=("$newest")
+fi
 shift
 
 content=""
-for file in $files; do
+for file in "${files[@]}"; do
   if [[ "$file" == *.gz ]]; then
     content+=$(zgrep -h '"name"' "$file")$'\n'
   else

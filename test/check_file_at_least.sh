@@ -1,6 +1,13 @@
 #!/bin/bash
+# Usage: check_file_at_least.sh <trace-glob> <expected-lines>
+# The folder part of the glob may hold spaces; only the file name is a pattern.
 expected_lines=$2
-files=$1
+shopt -s nullglob
+pattern=$(basename -- "$1")
+IFS=  # glob the pattern, but split it at no space
+files=("$(dirname -- "$1")"/$pattern)
+unset IFS
+shopt -u nullglob
 
 get_file_content() {
   local file="$1"
@@ -14,19 +21,19 @@ get_file_content() {
 }
 
 num_posix_lines=0
-for file in $(ls $files); do
+for file in "${files[@]}"; do
   num_posix_lines_local=$(get_file_content "$file" | wc -l 2> /dev/null)
   num_posix_lines=$((num_posix_lines + num_posix_lines_local))
 done
 
 if [[ "$num_posix_lines" -lt "$expected_lines" ]]; then
   echo "Found $num_posix_lines expected $expected_lines"
-  for file in $(ls $files); do
+  for file in "${files[@]}"; do
     get_file_content "$file" 
   done
   exit 1
 else
-  for file in $(ls $files); do
+  for file in "${files[@]}"; do
     if jq --slurp -e >/dev/null 2>&1 <<< `get_file_content "$file" | grep -v "Binary" | awk '{$1=$1;print}'`; then
       echo "Parsed JSON successfully and got something other than false/null";
     else
@@ -38,5 +45,5 @@ else
   done
   
 fi
-rm -r $1 2> /dev/null
+rm -r -- "${files[@]}" 2> /dev/null
 exit 0
