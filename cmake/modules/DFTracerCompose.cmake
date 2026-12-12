@@ -328,5 +328,15 @@ function(dftracer_compose_library target)
     target_link_libraries(${target} PRIVATE
       "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_module}>")
   endforeach()
-  target_link_libraries(${target} PRIVATE ${C_LIBRARIES})
+  # CMake passes a -L item to the linker as is, so a path with a space would
+  # split; as a link directory it is quoted.
+  set(_libraries "")
+  foreach(_item IN LISTS C_LIBRARIES)
+    if(_item MATCHES "^-L(.+)$")
+      target_link_directories(${target} PRIVATE "${CMAKE_MATCH_1}")
+    else()
+      list(APPEND _libraries "${_item}")
+    endif()
+  endforeach()
+  target_link_libraries(${target} PRIVATE ${_libraries})
 endfunction()

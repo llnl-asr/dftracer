@@ -593,7 +593,9 @@ else()
                         list(APPEND DEPENDENCY_LIBRARY_DIRS ${YAML_CPP_LIBRARY_DIR})
                 endif()
 
-                set(DEPENDENCY_LIB ${DEPENDENCY_LIB} -L${YAML_CPP_LIBRARY_DIR} ${YAML_CPP_LIBRARIES})
+                # An imported target with its full path; a -L flag would split
+                # at a space in the path.
+                set(DEPENDENCY_LIB ${DEPENDENCY_LIB} ${YAML_CPP_LIBRARIES})
                 list(APPEND DEPENDENCY_LIBRARY_DIRS ${YAML_CPP_LIBRARY_DIR})
         else()
                 message(FATAL_ERROR "-- [DFTRACER] yaml-cpp is needed for ${PROJECT_NAME} build")
@@ -1698,7 +1700,7 @@ set(DFTRACER_COMPONENT_LINK "@_dftracer_link@")
         if(DFTRACER_BUILD_PYTHON_BINDINGS)
                 install(CODE "
                 set(_dftracer_python_exe \"${DFTRACER_PYTHON_EXE}\")
-                set(_dftracer_service_src \"${CMAKE_INSTALL_PREFIX}/bin/dftracer_service\")
+                set(_dftracer_service_src \"\${CMAKE_INSTALL_PREFIX}/bin/dftracer_service\")
 
                 if(\"\${_dftracer_python_exe}\" STREQUAL \"\")
                         message(FATAL_ERROR \"DFTRACER_PYTHON_EXE must be set to create dftracer_service venv/bin symlink\")
@@ -1757,22 +1759,21 @@ set(DFTRACER_COMPONENT_LINK "@_dftracer_link@")
                 install(TARGETS ${PROJECT_NAME}
                         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
                         PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-                file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/symlink.sh CONTENT "mkdir -p ${MAIN_PYTHON_SITE_PACKAGES}/dftracer;echo -- Installing: symlink ${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${PROJECT_NAME}> from ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}>;ln -sf ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}> ${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${PROJECT_NAME}>")
-                install(CODE "execute_process(
-                COMMAND bash -c \"set -e
-                chmod +x ${CMAKE_BINARY_DIR}/symlink.sh
-                . ${CMAKE_BINARY_DIR}/symlink.sh
-                \")")
-
                 install(TARGETS ${PROJECT_NAME}_dbg
                         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
                         PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-                file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/symlink_dbg.sh CONTENT "mkdir -p ${MAIN_PYTHON_SITE_PACKAGES}/dftracer;echo -- Installing: symlink ${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${PROJECT_NAME}_dbg> from ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}_dbg>;ln -sf ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}_dbg> ${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${PROJECT_NAME}_dbg>")
-                install(CODE "execute_process(
-                COMMAND bash -c \"set -e
-                chmod +x ${CMAKE_BINARY_DIR}/symlink_dbg.sh
-                . ${CMAKE_BINARY_DIR}/symlink_dbg.sh
-                \")")
+                # Links each module from site-packages. CMake commands, not a
+                # shell script, so a path with a space stays whole. A failure
+                # does not stop the install, as before.
+                foreach(_py_target ${PROJECT_NAME} ${PROJECT_NAME}_dbg)
+                        # The prefix of the install, which --prefix can change.
+                        set(_py_lib "\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${_py_target}>")
+                        set(_py_link "${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${_py_target}>")
+                        install(CODE "
+                execute_process(COMMAND \"${CMAKE_COMMAND}\" -E make_directory \"${MAIN_PYTHON_SITE_PACKAGES}/dftracer\")
+                message(STATUS \"Installing: symlink ${_py_link} from ${_py_lib}\")
+                file(CREATE_LINK \"${_py_lib}\" \"${_py_link}\" RESULT _dft_link_result SYMBOLIC)")
+                endforeach()
         endif()
 
         include(cmake/modules/DFTracerPreloadHelper.cmake)

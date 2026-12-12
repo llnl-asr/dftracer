@@ -226,17 +226,12 @@ if( (NOT PKG_CONFIG_EXECUTABLE) OR (PKG_CONFIG_EXECUTABLE AND NOT HWLOC_FOUND) O
     if (HWLOC_INCLUDE_DIRS)
       set(REQUIRED_INCDIRS "${HWLOC_INCLUDE_DIRS}")
     endif()
-    if (HWLOC_LIBRARY_DIRS)
-      set(REQUIRED_LIBDIRS "${HWLOC_LIBRARY_DIRS}")
-    endif()
     set(REQUIRED_LIBS "${HWLOC_LIBRARIES}")
     # set required libraries for link
     set(CMAKE_REQUIRED_INCLUDES "${REQUIRED_INCDIRS}")
-    set(CMAKE_REQUIRED_LIBRARIES)
-    foreach(lib_dir ${REQUIRED_LIBDIRS})
-      list(APPEND CMAKE_REQUIRED_LIBRARIES "-L${lib_dir}")
-    endforeach()
-    list(APPEND CMAKE_REQUIRED_LIBRARIES "${REQUIRED_LIBS}")
+    # find_library gave a full path, so no -L flag is needed (one would split
+    # at a space in the path).
+    set(CMAKE_REQUIRED_LIBRARIES "${REQUIRED_LIBS}")
     string(REGEX REPLACE "^ -" "-" CMAKE_REQUIRED_LIBRARIES "${CMAKE_REQUIRED_LIBRARIES}")
     # test link
     unset(HWLOC_WORKS CACHE)
