@@ -598,7 +598,6 @@ else()
                 # split at a space in the path.
                 set(DFTRACER_YAML_CPP_LINK_DIR "${YAML_CPP_LIBRARY_DIR}")
                 set(DEPENDENCY_LIB ${DEPENDENCY_LIB} ${YAML_CPP_LIBRARIES})
-                list(APPEND DEPENDENCY_LIBRARY_DIRS ${YAML_CPP_LIBRARY_DIR})
         else()
                 message(FATAL_ERROR "-- [DFTRACER] yaml-cpp is needed for ${PROJECT_NAME} build")
         endif()

@@ -13,6 +13,7 @@ for f in "${matches[@]}"; do
   [[ -z "$file" || "$f" -nt "$file" ]] && file=$f
 done
 shopt -u nullglob
+[[ -n "$file" ]] || { echo "no trace matches $1"; exit 1; }
 shift
 
 missing=0

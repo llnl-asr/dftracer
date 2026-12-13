@@ -20,6 +20,7 @@ get_file_content() {
 
 expected_lines=$2
 echo "get_file_content $1  | wc -l"
+num_posix_lines=0
 for file in "${files[@]}"; do
   echo file:$file
   num_posix_lines=$(get_file_content "$file" | wc -l 2> /dev/null)
