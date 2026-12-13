@@ -333,7 +333,10 @@ function(dftracer_compose_library target)
   set(_libraries "")
   foreach(_item IN LISTS C_LIBRARIES)
     if(_item MATCHES "^-L(.+)$")
-      target_link_directories(${target} PRIVATE "${CMAKE_MATCH_1}")
+      # A relative -L is relative to where the linker runs, the build folder.
+      get_filename_component(_dir "${CMAKE_MATCH_1}" ABSOLUTE
+                             BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+      target_link_directories(${target} PRIVATE "${_dir}")
     else()
       list(APPEND _libraries "${_item}")
     endif()

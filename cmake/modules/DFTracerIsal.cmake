@@ -71,11 +71,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     list(APPEND _isal_depends dftracer_nasm)
   endif()
   message(STATUS "[DFTRACER] nasm for ISA-L: ${_nasm}")
-  # ISA-L's make splits AS at spaces, so it runs nasm through a link in its
-  # own source folder (its make runs there), which works in a build folder
-  # with a space.
-  set(_isal_patch ${CMAKE_COMMAND} -E create_symlink ${_nasm} nasm)
-  list(APPEND _isal_make_args AS=./nasm)
+  if(IS_ABSOLUTE "${_nasm}")
+    # ISA-L's make splits AS at spaces, so it runs nasm through a link in its
+    # own source folder (its make runs there), which works in a build folder
+    # with a space.
+    set(_isal_patch ${CMAKE_COMMAND} -E create_symlink ${_nasm} nasm)
+    list(APPEND _isal_make_args AS=./nasm)
+  else()
+    # A bare name, found on PATH by make.
+    list(APPEND _isal_make_args AS=${_nasm})
+  endif()
 endif()
 
 set(_isal_prefix ${CMAKE_BINARY_DIR}/_deps/isal)

@@ -64,7 +64,15 @@ include(CMakeFindDependencyMacro)
 # include(FindPkgConfig)
 find_dependency(PkgConfig QUIET)
 if( PKG_CONFIG_EXECUTABLE AND NOT HWLOC_GIVEN_BY_USER )
+  # pkg_search_module caches the library path it resolves; drop it so a
+  # reconfigure follows a moved hwloc.
+  unset(pkgcfg_lib_HWLOC_hwloc CACHE)
   pkg_search_module(HWLOC hwloc)
+  # pkg-config gives the plain name "hwloc"; link the full path it resolved,
+  # so the link and the checks below find it in a non-default prefix.
+  if (HWLOC_FOUND AND HWLOC_LINK_LIBRARIES)
+    set(HWLOC_LIBRARIES "${HWLOC_LINK_LIBRARIES}")
+  endif()
   if (NOT HWLOC_FIND_QUIETLY)
     if (HWLOC_FOUND AND HWLOC_LIBRARIES)
       message(STATUS "Looking for HWLOC - found using PkgConfig")
@@ -287,6 +295,6 @@ if (HWLOC_FOUND)
   check_c_source_compiles( "#include <hwloc.h>
 	    int main(void) { hwloc_obj_t o; o->type = HWLOC_OBJ_PU; return 0;}" HAVE_HWLOC_OBJ_PU)
   include(CheckLibraryExists)
-  check_library_exists(${HWLOC_LIBRARIES} hwloc_bitmap_free "" HAVE_HWLOC_BITMAP)
+  check_library_exists("${HWLOC_LIBRARIES}" hwloc_bitmap_free "" HAVE_HWLOC_BITMAP)
   set(CMAKE_REQUIRED_INCLUDES ${HWLOC_SAVE_CMAKE_REQUIRED_INCLUDES})
 endif()

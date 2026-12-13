@@ -593,8 +593,10 @@ else()
                         list(APPEND DEPENDENCY_LIBRARY_DIRS ${YAML_CPP_LIBRARY_DIR})
                 endif()
 
-                # An imported target with its full path; a -L flag would split
-                # at a space in the path.
+                # The yaml-cpp folder goes on the core targets as a link
+                # directory, which CMake quotes; a -L flag in this list would
+                # split at a space in the path.
+                set(DFTRACER_YAML_CPP_LINK_DIR "${YAML_CPP_LIBRARY_DIR}")
                 set(DEPENDENCY_LIB ${DEPENDENCY_LIB} ${YAML_CPP_LIBRARIES})
                 list(APPEND DEPENDENCY_LIBRARY_DIRS ${YAML_CPP_LIBRARY_DIR})
         else()
@@ -1355,6 +1357,9 @@ else()
         target_compile_definitions(${PROJECT_NAME}_core PUBLIC
                 DFTRACER_LOGGER_LEVEL_ERROR ${DFTRACER_BRAHMA_DEFINITIONS})
         target_link_libraries(${PROJECT_NAME}_core PUBLIC ${DEPENDENCY_LIB})
+        if(DFTRACER_YAML_CPP_LINK_DIR)
+                target_link_directories(${PROJECT_NAME}_core PUBLIC "${DFTRACER_YAML_CPP_LINK_DIR}")
+        endif()
         target_link_libraries(${PROJECT_NAME}_core PRIVATE ${DFTRACER_BRAHMA_CORE_LIB})
         dftracer_compose_library(${PROJECT_NAME}_core_dbg
                 BASE ${PROJECT_NAME}_core_base_dbg
@@ -1363,6 +1368,9 @@ else()
         add_library(dftracer::dftracer_core_dbg ALIAS ${PROJECT_NAME}_core_dbg)
         target_compile_definitions(${PROJECT_NAME}_core_dbg PUBLIC ${DFTRACER_BRAHMA_DEFINITIONS})
         target_link_libraries(${PROJECT_NAME}_core_dbg PUBLIC ${DEPENDENCY_LIB} ${DFTRACER_CPP_LOGGER_LIB})
+        if(DFTRACER_YAML_CPP_LINK_DIR)
+                target_link_directories(${PROJECT_NAME}_core_dbg PUBLIC "${DFTRACER_YAML_CPP_LINK_DIR}")
+        endif()
         target_link_libraries(${PROJECT_NAME}_core_dbg PRIVATE ${DFTRACER_BRAHMA_CORE_LIB})
         foreach(_isal_user ${PROJECT_NAME}_core_base ${PROJECT_NAME}_core_base_dbg)
                 add_dependencies(${_isal_user} dftracer_isal)
@@ -1561,10 +1569,16 @@ else()
         if(DEFINED DFTRACER_CXX_STDLIB AND EXISTS "${DFTRACER_CXX_STDLIB}")
                 set(_dftracer_stdlib "${DFTRACER_CXX_STDLIB}")
         endif()
+        # The yaml-cpp folder, which the core targets get as a link
+        # directory; compose turns a -L item back into a quoted one.
+        set(_dftracer_yaml_cpp_dir_flag "")
+        if(DFTRACER_YAML_CPP_LINK_DIR)
+                set(_dftracer_yaml_cpp_dir_flag "-L${DFTRACER_YAML_CPP_LINK_DIR}")
+        endif()
         dftracer_resolve_link_items(_dftracer_core_link ${DFTRACER_BRAHMA_CORE_LIB} ${DEPENDENCY_LIB}
-                ${_dftracer_stdlib})
+                ${_dftracer_yaml_cpp_dir_flag} ${_dftracer_stdlib})
         dftracer_resolve_link_items(_dftracer_core_link_dbg ${DFTRACER_BRAHMA_CORE_LIB} ${DEPENDENCY_LIB}
-                ${DFTRACER_CPP_LOGGER_LIB} ${_dftracer_stdlib})
+                ${_dftracer_yaml_cpp_dir_flag} ${DFTRACER_CPP_LOGGER_LIB} ${_dftracer_stdlib})
         # Static archives the core links (brahma) travel with the tree.
         dftracer_bundle_link_items(_dftracer_core_link _dftracer_core_archives core
                 ${_dftracer_core_link})
