@@ -1,6 +1,7 @@
 #include <dftracer/core/function/hip/intercept.h>
 #ifdef DFTRACER_HIP_TRACING_ENABLE
 
+#include <dftracer/core/common/event_types.h>
 #include <dftracer/core/common/logging.h>
 #include <dftracer/core/function/hip/record_check.h>
 #include <rocprofiler-sdk/buffer.h>
@@ -12,7 +13,9 @@
 #include <rocprofiler-sdk/rocprofiler.h>
 #include <rocprofiler-sdk/version.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 
 // Compute the numeric API version we are compiling against.
@@ -136,11 +140,11 @@ TimeResolution HIPFunction::transform_time(rocprofiler_timestamp_t end_time,
 TimeResolution HIPFunction::transform_timestamp(
     rocprofiler_timestamp_t timestamp) {
   double factor = roc_ns_to_time_metric_factor();
-  if (time_diff == 0) {
+  std::call_once(time_diff_once, [&] {
     rocprofiler_timestamp_t roctime;
     rocprofiler_get_timestamp(&roctime);
     time_diff = logger->get_time() - std::floor(roctime * factor);
-  }
+  });
   return std::floor(timestamp * factor) + time_diff;
 }
 
@@ -151,7 +155,8 @@ void HIPFunction::tool_code_object_callback(
   auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
   if (record.kind == ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT &&
       record.operation == ROCPROFILER_CODE_OBJECT_LOAD) {
-    if (record.phase == ROCPROFILER_CALLBACK_PHASE_UNLOAD) {
+    if (record.phase == ROCPROFILER_CALLBACK_PHASE_UNLOAD &&
+        function->client_buffer.handle != 0) {
       auto flush_status = rocprofiler_flush_buffer(function->client_buffer);
       if (flush_status != ROCPROFILER_STATUS_ERROR_BUFFER_BUSY)
         DFTRACER_LOG_ERROR(
@@ -331,6 +336,7 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       const ThreadID event_tid = static_cast<ThreadID>(record->thread_id);
       metadata->set("correlation_id", record->correlation_id.external.value);
       metadata->set("kernel_id", record->dispatch_info.kernel_id);
+      metadata->set("dispatch_id", record->dispatch_info.dispatch_id);
       // An exception here makes rocprofiler drop the whole batch of records.
       std::string event_name;
       {
@@ -675,6 +681,294 @@ void HIPFunction::thread_postcreate(rocprofiler_runtime_library_t lib,
                      static_cast<unsigned int>(lib));
 }
 
+namespace {
+// Record callbacks that run on this thread, so finalize does not wait for a
+// callback that it interrupted.
+// Atomic, as a signal handler on this thread reads it.
+thread_local std::atomic<uint32_t> records_on_this_thread{0};
+}  // namespace
+
+bool HIPFunction::setup_dispatch_counting(
+    const std::vector<std::string>& names) {
+  std::vector<std::pair<rocprofiler_agent_id_t, uint32_t>> found_gpus;
+  rocprofiler_query_available_agents(
+      ROCPROFILER_AGENT_INFO_VERSION_0,
+      [](rocprofiler_agent_version_t, const void** agents, size_t num_agents,
+         void* user_data) {
+        auto* out = static_cast<
+            std::vector<std::pair<rocprofiler_agent_id_t, uint32_t>>*>(
+            user_data);
+        for (size_t i = 0; i < num_agents; ++i) {
+          const auto* agent =
+              static_cast<const rocprofiler_agent_t*>(agents[i]);
+          if (agent->type == ROCPROFILER_AGENT_TYPE_GPU)
+            out->emplace_back(agent->id, agent->node_id);
+        }
+        return ROCPROFILER_STATUS_SUCCESS;
+      },
+      sizeof(rocprofiler_agent_t), &found_gpus);
+
+  std::vector<rocprofiler_agent_id_t> gpus;
+  for (const auto& [id, node] : found_gpus) {
+    gpus.push_back(id);
+    agent_nodes.emplace(id.handle, node);
+  }
+
+  for (const auto& gpu : gpus) {
+    std::vector<rocprofiler_counter_id_t> supported;
+    rocprofiler_iterate_agent_supported_counters(
+        gpu,
+        [](rocprofiler_agent_id_t, rocprofiler_counter_id_t* counters,
+           size_t num_counters, void* user_data) {
+          auto* out =
+              static_cast<std::vector<rocprofiler_counter_id_t>*>(user_data);
+          out->insert(out->end(), counters, counters + num_counters);
+          return ROCPROFILER_STATUS_SUCCESS;
+        },
+        &supported);
+
+    std::unordered_map<std::string, rocprofiler_counter_id_t> by_name;
+    for (const auto& id : supported) {
+      rocprofiler_counter_info_v0_t info{};
+      if (rocprofiler_query_counter_info(id, ROCPROFILER_COUNTER_INFO_VERSION_0,
+                                         &info) == ROCPROFILER_STATUS_SUCCESS &&
+          info.name != nullptr)
+        by_name.emplace(info.name, id);
+    }
+
+    // An agent that lacks a counter is skipped, not the whole run: the SDK
+    // also lists GPUs that this process cannot see, such as under
+    // ROCR_VISIBLE_DEVICES.
+    std::vector<rocprofiler_counter_id_t> wanted;
+    const std::string* missing = nullptr;
+    for (const auto& name : names) {
+      auto found = by_name.find(name);
+      if (found == by_name.end()) {
+        missing = &name;
+        break;
+      }
+      wanted.push_back(found->second);
+    }
+    if (missing != nullptr) {
+      dftracer_logging_real_fprintf()(
+          stderr, "[DFTRACER] GPU counters: agent %lu skipped, no counter %s\n",
+          static_cast<unsigned long>(gpu.handle), missing->c_str());
+      continue;
+    }
+
+    dft_counter_config_t counter_config{};
+#if ROCPROFILER_VERSION_MAJOR >= 1
+    auto status = rocprofiler_create_counter_config(
+        gpu, wanted.data(), wanted.size(), &counter_config);
+#else
+    auto status = rocprofiler_create_profile_config(
+        gpu, wanted.data(), wanted.size(), &counter_config);
+#endif
+    if (status != ROCPROFILER_STATUS_SUCCESS) {
+      // Most often ROCPROFILER_STATUS_ERROR_EXCEEDS_HW_LIMIT: the names need
+      // more than one hardware pass.
+      dftracer_logging_real_fprintf()(
+          stderr,
+          "[DFTRACER] GPU counters: agent %lu skipped, the counter set does "
+          "not fit in one pass: %s\n",
+          static_cast<unsigned long>(gpu.handle),
+          rocprofiler_get_status_name(status));
+      continue;
+    }
+    for (size_t i = 0; i < wanted.size(); ++i)
+      counter_names.emplace(wanted[i].handle, names[i]);
+    counter_configs.emplace(gpu.handle, counter_config);
+  }
+
+  if (counter_configs.empty()) {
+    dftracer_logging_real_fprintf()(
+        stderr,
+        "[DFTRACER] GPU counters off: no GPU agent has all the counters\n");
+    return false;
+  }
+
+#if ROCPROFILER_VERSION_MAJOR >= 1 || ROCPROFILER_VERSION_MINOR >= 5
+  auto status = rocprofiler_configure_callback_dispatch_counting_service(
+      client_ctx, dispatch_counting_callback, nullptr, counter_record_callback,
+      nullptr);
+#else
+  auto status =
+      rocprofiler_configure_callback_dispatch_profile_counting_service(
+          client_ctx, dispatch_counting_callback, nullptr,
+          counter_record_callback, nullptr);
+#endif
+  if (status != ROCPROFILER_STATUS_SUCCESS) {
+    dftracer_logging_real_fprintf()(
+        stderr, "[DFTRACER] GPU counters off: dispatch counting failed: %s\n",
+        rocprofiler_get_status_name(status));
+    return false;
+  }
+  return true;
+}
+
+void HIPFunction::dispatch_counting_callback(dft_counting_data_t dispatch_data,
+                                             dft_counter_config_t* config,
+                                             rocprofiler_user_data_t* user_data,
+                                             void* callback_data) {
+  auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
+  auto found = function->counter_configs.find(
+      dispatch_data.dispatch_info.agent_id.handle);
+  if (found == function->counter_configs.end()) {
+    function->uncounted_dispatches.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  *config = found->second;
+  function->counting_dispatches.fetch_add(1, std::memory_order_relaxed);
+  (void)user_data;
+  (void)callback_data;
+}
+
+// rocprofiler-sdk may run this on more than one thread at once. Each call
+// writes its own event through the logger, which takes concurrent writers,
+// so no record waits in a shared buffer that a race could drop.
+void HIPFunction::counter_record_callback(dft_counting_data_t dispatch_data,
+                                          dft_counter_record_t* records,
+                                          size_t record_count,
+                                          rocprofiler_user_data_t user_data,
+                                          void* callback_data) {
+  (void)user_data;
+  (void)callback_data;
+  auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
+  if (function == nullptr) return;
+  // Counted before the finalized check, so finalize either sees this call
+  // in flight or this call sees finalized. Both sides must be seq_cst.
+  // The thread count goes up first, so a signal between the two never makes
+  // finalize wait for this call.
+  records_on_this_thread.fetch_add(1, std::memory_order_relaxed);
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+  function->records_in_flight.fetch_add(1, std::memory_order_seq_cst);
+  struct InFlight {
+    std::atomic<uint32_t>& count;
+    ~InFlight() {
+      count.fetch_sub(1, std::memory_order_acq_rel);
+      std::atomic_signal_fence(std::memory_order_seq_cst);
+      records_on_this_thread.fetch_sub(1, std::memory_order_relaxed);
+    }
+  } in_flight{function->records_in_flight};
+  if (function->finalized.load(std::memory_order_seq_cst)) return;
+  if (function->logger == nullptr) return;
+
+  const auto& info = dispatch_data.dispatch_info;
+  function->arrived_dispatches.fetch_add(1, std::memory_order_release);
+
+  // One record per counter instance, such as one per XCC on MI300A. The
+  // event holds the sum over instances, as rocprofv3 reports it.
+  std::vector<std::pair<uint64_t, double>> totals;
+  totals.reserve(function->counter_names.size());
+  for (size_t i = 0; i < record_count; ++i) {
+    rocprofiler_counter_id_t counter_id{};
+    if (rocprofiler_query_record_counter_id(records[i].id, &counter_id) !=
+        ROCPROFILER_STATUS_SUCCESS)
+      continue;
+    auto total = std::find_if(totals.begin(), totals.end(), [&](const auto& t) {
+      return t.first == counter_id.handle;
+    });
+    if (total == totals.end())
+      totals.emplace_back(counter_id.handle, records[i].counter_value);
+    else
+      total->second += records[i].counter_value;
+  }
+
+  DraftScope draft(true);
+  EventDraft* metadata = draft.get();
+  metadata->set("dispatch_id", info.dispatch_id);
+  metadata->set("kernel_id", info.kernel_id);
+  auto node = function->agent_nodes.find(info.agent_id.handle);
+  if (node != function->agent_nodes.end())
+    metadata->set("node_id", node->second);
+  metadata->set("queue_id", info.queue_id.handle);
+  metadata->set("correlation_id", dispatch_data.correlation_id.internal);
+  metadata->set("grid_x", info.grid_size.x);
+  metadata->set("grid_y", info.grid_size.y);
+  metadata->set("grid_z", info.grid_size.z);
+  metadata->set("workgroup_x", info.workgroup_size.x);
+  metadata->set("workgroup_y", info.workgroup_size.y);
+  metadata->set("workgroup_z", info.workgroup_size.z);
+  for (const auto& [counter_id, value] : totals) {
+    auto name = function->counter_names.find(counter_id);
+    if (name != function->counter_names.end())
+      metadata->set(name->second, value);
+  }
+
+  std::string event_name;
+  {
+    std::lock_guard<std::mutex> lock(function->client_kernels_mutex);
+    auto kernel = function->client_kernels.find(info.kernel_id);
+    if (kernel != function->client_kernels.end()) event_name = kernel->second;
+  }
+  if (event_name.empty()) event_name = "kernel";
+
+#if DFT_COUNTING_HAS_TIMESTAMPS
+  const TimeResolution start =
+      function->transform_timestamp(dispatch_data.start_timestamp);
+  const TimeResolution duration = function->transform_time(
+      dispatch_data.end_timestamp, dispatch_data.start_timestamp);
+#else
+  const TimeResolution start = function->logger->get_time();
+  const TimeResolution duration = 0;
+#endif
+  // log_draft, not log: DFTRACER_MIN_DURATION_NS must not drop a launch.
+  dftracer::TracerScope scope;
+  auto& logger = function->logger;
+  if (logger->log_draft_if_ready(logger->event_tid(), event_name, "GPU_COUNTER",
+                                 TraceEventType::TRACE_TYPE_HIP, start,
+                                 duration, metadata))
+    function->counted_dispatches.fetch_add(1, std::memory_order_relaxed);
+}
+
+// The SDK hands finished records to its own thread, so some can still be on
+// the way when the app exits. Wait a bounded time for them, then close the
+// callback and wait for the calls that already run, as the logger goes away
+// after this.
+void HIPFunction::finish_dispatch_counting() {
+  using clock = std::chrono::steady_clock;
+  constexpr auto kDrainTimeout = std::chrono::seconds(2);
+  constexpr auto kPoll = std::chrono::milliseconds(1);
+  if (client_ctx.handle != 0) rocprofiler_stop_context(client_ctx);
+  const auto deadline = clock::now() + kDrainTimeout;
+  while (arrived_dispatches.load(std::memory_order_acquire) <
+             counting_dispatches.load(std::memory_order_acquire) &&
+         clock::now() < deadline)
+    std::this_thread::sleep_for(kPoll);
+  finalized.store(true, std::memory_order_seq_cst);
+  wait_for_record_callbacks();
+  report_missing_dispatches();
+}
+
+// A signal handler can run finalize on a thread that is inside a record
+// callback; that callback cannot end until the handler returns, so it is
+// not waited for.
+void HIPFunction::wait_for_record_callbacks() {
+  while (records_in_flight.load(std::memory_order_seq_cst) >
+         records_on_this_thread.load(std::memory_order_relaxed))
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+void HIPFunction::report_missing_dispatches() {
+  const uint64_t counted = counted_dispatches.load(std::memory_order_relaxed);
+  const uint64_t launched = counting_dispatches.load(std::memory_order_relaxed);
+  const uint64_t skipped = uncounted_dispatches.load(std::memory_order_relaxed);
+  if (counted < launched) {
+    dftracer_logging_real_fprintf()(
+        stderr,
+        "[DFTRACER] GPU counters: %lu of %lu kernel launches have no counter "
+        "record\n",
+        static_cast<unsigned long>(launched - counted),
+        static_cast<unsigned long>(launched));
+  }
+  if (skipped != 0) {
+    dftracer_logging_real_fprintf()(
+        stderr,
+        "[DFTRACER] GPU counters: %lu kernel launches ran on a skipped GPU\n",
+        static_cast<unsigned long>(skipped));
+  }
+}
+
 // Register all buffer tracing services and start the context.
 int HIPFunction::tool_init(rocprofiler_client_finalize_t fini_func,
                            void* tool_data) {
@@ -714,6 +1008,31 @@ int HIPFunction::tool_init(rocprofiler_client_finalize_t fini_func,
       function->client_ctx, ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT,
       code_object_ops.data(), code_object_ops.size(), tool_code_object_callback,
       nullptr);
+
+  // Counter mode reads counters for each launch and traces nothing else:
+  // dispatch counting runs one kernel at a time, so the kernel and API times
+  // of this run are not the app's own times.
+  auto config =
+      dftracer::Singleton<dftracer::ConfigurationManager>::get_instance();
+  if (!config->gpu_counters.empty()) {
+    // On failure, clear the context so initialize() does not start it.
+    if (!function->setup_dispatch_counting(config->gpu_counters)) {
+      function->client_ctx = {};
+      return -1;
+    }
+    // Each event is one launch; merging them would lose the launch.
+    dftracer::set_event_type_not_aggregatable(TraceEventType::TRACE_TYPE_HIP);
+    status = rocprofiler_start_context(function->client_ctx);
+    if (status != ROCPROFILER_STATUS_SUCCESS) {
+      DFTRACER_LOG_ERROR(
+          "HIP Intercept context start failed in tool_init(): status %d (%s)\n",
+          status, rocprofiler_get_status_name(status));
+      function->client_ctx = {};
+      return -1;
+    }
+    function->counter_mode = true;
+    return 0;
+  }
 
   constexpr auto buffer_size_bytes = 4096;
   constexpr auto buffer_watermark_bytes =

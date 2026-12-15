@@ -626,6 +626,21 @@ class DFTLogger {
               duration, args);
   }
 
+  // log_draft that says whether the buffer was ready to take the event.
+  inline bool log_draft_if_ready(ThreadID tid, std::string_view event_name,
+                                 std::string_view category, TraceEventType type,
+                                 TimeResolution start_time,
+                                 TimeResolution duration,
+                                 const dftracer::EventDraft* args) {
+    auto buffer = this->buffer_manager;
+    if (buffer == nullptr || !buffer->is_ready()) return false;
+    log_draft(tid, event_name, category, type, start_time, duration, args);
+    return true;
+  }
+
+  // The tid that log() would give an event of this thread.
+  inline ThreadID event_tid() const { return dftracer_tid ? df_gettid() : 0; }
+
   inline void log_draft(ThreadID tid, std::string_view event_name,
                         std::string_view category, TraceEventType type,
                         TimeResolution start_time, TimeResolution duration,

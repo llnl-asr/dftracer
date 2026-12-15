@@ -44,7 +44,7 @@ free-form and holds the sub-category within that layer.
  1         DFTRACER       Internal events: start, end, hash and metadata
  2         C_APP          C API (``DFTRACER_C_*``)
  3         LIBC_IO        POSIX and STDIO interception (cat: POSIX, STDIO)
- 4         HIP            rocprofiler (cat: the rocprofiler kind name)
+ 4         HIP            rocprofiler (cat: the kind name, or GPU_COUNTER)
  5         HDF5           HDF5 interception
  6         PYTHON         Python API (cat: caller-supplied)
  7         PSUTIL         dftracer_service telemetry (cat: sys, net, io)
@@ -164,15 +164,15 @@ Finally, "args" is a dictionary of other events.
 
 A GPU kernel launch traced through rocprofiler ("cat": "KERNEL_DISPATCH") has
 the kernel's full mangled symbol name in "name", such as
-``_Z25xs_lookup_kernel_baseline6Inputs14SimulationData``, and rocprofiler's
-kernel id in ``args.kernel_id``. Demangle the name when you read the trace, for
+``_Z25xs_lookup_kernel_baseline6Inputs14SimulationData``, rocprofiler's
+kernel id in ``args.kernel_id`` and its launch number in ``args.dispatch_id``. Demangle the name when you read the trace, for
 example with ``c++filt``. An ``extern "C"`` kernel has its plain name, which
 ``c++filt`` leaves as it is. A kernel whose symbol rocprofiler did not report is
 named ``kernel``.
 
 .. code-block:: bash
 
-    {"id":380958,"name":"_Z25xs_lookup_kernel_baseline6Inputs14SimulationData","cat":"KERNEL_DISPATCH","type":4,"pid":1517254,"tid":1517254,"ts":1795940872220220,"dur":34715,"ph":1,"args":{"hhash":"e774b5f48bf6a57e","correlation_id":0,"kernel_id":11}}
+    {"id":380958,"name":"_Z25xs_lookup_kernel_baseline6Inputs14SimulationData","cat":"KERNEL_DISPATCH","type":4,"pid":1517254,"tid":1517254,"ts":1795940872220220,"dur":34715,"ph":1,"args":{"hhash":"e774b5f48bf6a57e","correlation_id":0,"kernel_id":11,"dispatch_id":380}}
 
 Older traces put the kernel id in front of the name. Releases up to ``v2.3.0``
 also cut the symbol to its first 15 characters, such as
@@ -182,6 +182,33 @@ symbol with its ``.kd`` suffix, such as
 ``11_Z25xs_lookup_kernel_baseline6Inputs14SimulationData.kd``. To read those,
 remove the leading digits and the ``.kd`` suffix. In those builds, a kernel
 with no reported symbol has only the digits.
+
+With ``DFTRACER_GPU_COUNTERS`` set, a HIP build writes one event with
+"cat": "GPU_COUNTER" and type 4 for each kernel launch, and no
+``KERNEL_DISPATCH`` or HIP API events. "name" is the kernel name, as for
+``KERNEL_DISPATCH``. "ts" and "dur" are the kernel's own start and duration.
+The launches run one at a time in this mode, so use the times of a run without
+counters. ``args`` has:
+
+* ``dispatch_id``: rocprofiler's launch number, from 1 in each process, as in
+  ``KERNEL_DISPATCH``. A gap means a lost record or a launch on a GPU that
+  was skipped (see :doc:`gpu_tracing`). These events are never aggregated
+  and ``DFTRACER_MIN_DURATION_NS`` does not drop them.
+* ``node_id``: the KFD node id of the GPU, the same in every run.
+* ``kernel_id`` and ``queue_id``.
+* ``correlation_id``: rocprofiler's internal correlation id. The
+  ``correlation_id`` of ``KERNEL_DISPATCH`` is the external one, so do not
+  join the two on it.
+* ``grid_x``, ``grid_y``, ``grid_z``, ``workgroup_x``, ``workgroup_y`` and
+  ``workgroup_z``: the launch size in work items.
+* One key for each counter in ``DFTRACER_GPU_COUNTERS``, such as ``SQ_WAVES``,
+  with the sum over all of the counter's hardware instances, such as the XCDs
+  of an MI300A, as ``rocprofv3`` reports it. A ROCm 6.2 build has no kernel
+  times in this mode, so "ts" is the time the record arrived and "dur" is 0.
+
+.. code-block:: bash
+
+    {"id":12,"name":"__amd_rocclr_fillBufferAligned","cat":"GPU_COUNTER","type":4,"pid":1517254,"tid":1517301,"ts":1795940872220220,"dur":3,"ph":1,"args":{"hhash":"e774b5f48bf6a57e","dispatch_id":2,"node_id":4,"kernel_id":7,"queue_id":2,"correlation_id":2,"grid_x":256,"grid_y":1,"grid_z":1,"workgroup_x":256,"workgroup_y":1,"workgroup_z":1,"SQ_WAVES":4}}
 
 A CUDA kernel launch traced through CUPTI ("cat": "CUDA_KERNEL") has the full
 name that CUPTI reports, which is the mangled symbol, or the plain name of an

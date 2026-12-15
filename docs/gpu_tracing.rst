@@ -181,3 +181,38 @@ introduced. Enable it with ``DFTRACER_ENABLE_HIP_TRACING=ON`` (or
 Events are written with type ``HIP`` and a ``cat`` of the rocprofiler kind name,
 covering the HIP runtime API, HSA APIs, kernel dispatches, memory copies,
 scratch memory, page migration and RCCL.
+
+Counters for each kernel launch
+*******************************
+
+Set ``DFTRACER_GPU_COUNTERS`` to read hardware counters for every kernel launch
+instead of tracing:
+
+.. code-block:: Bash
+
+    export DFTRACER_GPU_COUNTERS="SQ_WAVES,SQ_INSTS_VALU,GRBM_GUI_ACTIVE"
+
+Each launch then gives one ``GPU_COUNTER`` event with the kernel name, the
+launch size and one arg for each counter (see :doc:`trace_format`). The HIP API
+and kernel dispatch events are off in this mode.
+
+* rocprofiler-sdk runs each counted kernel alone, so a run with counters is
+  slower and its times are not the app's own times. Take times from a separate
+  run without counters, and join the two runs by kernel name and
+  ``dispatch_id``. The join holds only when both runs launch the same kernels
+  in the same order, so check that the kernel names match at each
+  ``dispatch_id``. Set ``DFTRACER_ENABLE_AGGREGATION=0`` and
+  ``DFTRACER_MIN_DURATION_NS=0`` in the timing run, also when a configuration
+  file sets them, so it keeps one ``KERNEL_DISPATCH`` event for each launch.
+* The counters must fit in one hardware pass. A GPU that lacks a counter, or
+  where the set does not fit, is skipped with a message on stderr. When no GPU
+  is left, the mode is off. To check a set, run
+  ``rocprofv3-avail pmc-check <counter> ...`` (ROCm 7). For a bigger set, run the
+  app once for each pass.
+* At exit, dftracer prints on stderr how many launches got no counter record
+  and how many ran on a skipped GPU, if any. A launch on a skipped GPU has no
+  event, so its ``dispatch_id`` is a gap in the trace. The report counts the
+  events that dftracer gave to its buffer, so check the trace itself to be sure
+  that no event was lost. ``dispatch_id`` counts from 1 in each process, so for
+  each process the values must run from 1 to the number of ``KERNEL_DISPATCH``
+  events of the matching process in the timing run, with no gap.
