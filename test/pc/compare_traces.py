@@ -39,7 +39,10 @@ from trace_io import iter_lines
 # Values that legitimately differ between two runs or between the two modes.
 # "capacity" is an FS mount record's free/used space at finalize, which any
 # other writer on the file system changes between the two runs.
-VOLATILE_ARGS = {"date", "ppid", "log_file", "pc_mode", "capacity"}
+# "kernel_id" is rocprofiler-sdk's number for a kernel symbol, set as code
+# objects load, so it can differ between runs (seen on ROCm 6.4.3). The
+# kernel name is still compared.
+VOLATILE_ARGS = {"date", "ppid", "log_file", "pc_mode", "capacity", "kernel_id"}
 # Args that hold a memory address. Not comparable across runs or modes: ASLR
 # moves them, and the two modes allocate differently (in-process holds a
 # 16 MiB trace buffer), so later mappings land elsewhere. Only their presence
