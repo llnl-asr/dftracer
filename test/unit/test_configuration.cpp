@@ -458,6 +458,28 @@ void test_papi_environment_configuration() {
   std::cout << "✓ PAPI environment configuration tests passed" << std::endl;
 }
 
+void test_gpu_counters_environment_configuration() {
+  std::cout << "Testing GPU counters environment configuration..." << std::endl;
+
+  unsetenv("DFTRACER_GPU_COUNTERS");
+  setenv("DFTRACER_ENABLE", "1", 1);
+  auto unset = std::make_shared<ConfigurationManager>();
+  DFT_CHECK(unset->gpu_counters.empty());
+
+  setenv("DFTRACER_GPU_COUNTERS", " SQ_WAVES, SQ_INSTS_VALU ,TCC_HIT_sum", 1);
+  auto listed = std::make_shared<ConfigurationManager>();
+  DFT_CHECK(listed->gpu_counters.size() == 3);
+  DFT_CHECK(listed->gpu_counters[0] == "SQ_WAVES");
+  DFT_CHECK(listed->gpu_counters[1] == "SQ_INSTS_VALU");
+  DFT_CHECK(listed->gpu_counters[2] == "TCC_HIT_sum");
+
+  unsetenv("DFTRACER_GPU_COUNTERS");
+  unsetenv("DFTRACER_ENABLE");
+
+  std::cout << "✓ GPU counters environment configuration tests passed"
+            << std::endl;
+}
+
 void test_papi_yaml_configuration() {
   std::cout << "Testing PAPI YAML configuration..." << std::endl;
 
@@ -549,6 +571,7 @@ int main(int argc, char* argv[]) {
     test_logger_level();
     test_time_metric();
     test_papi_environment_configuration();
+    test_gpu_counters_environment_configuration();
     test_papi_yaml_configuration();
     test_min_duration();
 

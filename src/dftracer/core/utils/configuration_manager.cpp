@@ -162,6 +162,7 @@ dftracer::ConfigurationManager::ConfigurationManager()
       // Empty means "discover what this machine can count" rather than
       // insisting on a fixed list that many CPUs will not support.
       papi_events(),
+      gpu_counters(),
       // On unless turned off, unlike papi_tracing: this is a service-side
       // collector like cpu/memory/omnistat, not something a traced process
       // pays for, and a build without variorum ignores it anyway.
@@ -624,6 +625,10 @@ dftracer::ConfigurationManager::ConfigurationManager()
     const char* env_papi_events = getenv(DFTRACER_PAPI_EVENTS);
     if (env_papi_events != nullptr) {
       this->papi_events = parse_list_value(env_papi_events);
+    }
+    const char* env_gpu_counters = getenv(DFTRACER_GPU_COUNTERS);
+    if (env_gpu_counters != nullptr) {
+      this->gpu_counters = parse_list_value(env_gpu_counters);
     }
     DFTRACER_LOG_DEBUG("ENV ConfigurationManager.papi_tracing %d",
                        this->papi_tracing);
