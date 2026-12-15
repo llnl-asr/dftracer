@@ -450,6 +450,41 @@ set_tests_properties(${test_name} PROPERTIES TIMEOUT 300)
 # Its event count depends on timing, so its twin checks only that it finishes.
 set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
 
+# SIGTERM on a thread that logs: the trace is written and the process ends.
+add_executable(test_signal_teardown c/test_signal_teardown.c)
+target_link_libraries(test_signal_teardown ${PROJECT_NAME}_core_dbg pthread)
+add_dependencies(test_signal_teardown ${PROJECT_NAME}_core_dbg)
+set(test_name test_signal_teardown)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/${test_name})
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
+set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
+df_clean_traces(${test_name})
+# The newest trace is the last child's: finalize wrote its end event.
+df_add_test(check_events_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_events_present.sh
+    "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw.gz" busy end=1)
+set_tests_properties(check_events_${test_name} PROPERTIES DEPENDS ${test_name})
+set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
+# A traced parent: SIGTERM to each forked child must not end the parent.
+set(test_name test_signal_teardown_fork)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_signal_teardown --init-parent)
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
+set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
+set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
+# Each event holds its thread's buffer lock for 1 ms (a debug build hook), so
+# SIGTERM lands while a thread holds it.
+set(test_name test_signal_teardown_locked)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_signal_teardown)
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_TEST_APPEND_HOLD_US=1000)
+set_tests_properties(${test_name} PROPERTIES TIMEOUT 900)
+set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
+
 # DFTRACER_MIN_DURATION_NS: regions shorter than it are not traced; the
 # default (0) traces everything. dftracer's own events (start, end) are kept.
 add_executable(test_min_duration c/test_min_duration.c)

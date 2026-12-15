@@ -681,13 +681,6 @@ void HIPFunction::thread_postcreate(rocprofiler_runtime_library_t lib,
                      static_cast<unsigned int>(lib));
 }
 
-namespace {
-// Record callbacks that run on this thread, so finalize does not wait for a
-// callback that it interrupted.
-// Atomic, as a signal handler on this thread reads it.
-thread_local std::atomic<uint32_t> records_on_this_thread{0};
-}  // namespace
-
 bool HIPFunction::setup_dispatch_counting(
     const std::vector<std::string>& names) {
   std::vector<std::pair<rocprofiler_agent_id_t, uint32_t>> found_gpus;
@@ -837,18 +830,10 @@ void HIPFunction::counter_record_callback(dft_counting_data_t dispatch_data,
   if (function == nullptr) return;
   // Counted before the finalized check, so finalize either sees this call
   // in flight or this call sees finalized. Both sides must be seq_cst.
-  // The thread count goes up first, so a signal between the two never makes
-  // finalize wait for this call.
-  records_on_this_thread.fetch_add(1, std::memory_order_relaxed);
-  std::atomic_signal_fence(std::memory_order_seq_cst);
   function->records_in_flight.fetch_add(1, std::memory_order_seq_cst);
   struct InFlight {
     std::atomic<uint32_t>& count;
-    ~InFlight() {
-      count.fetch_sub(1, std::memory_order_acq_rel);
-      std::atomic_signal_fence(std::memory_order_seq_cst);
-      records_on_this_thread.fetch_sub(1, std::memory_order_relaxed);
-    }
+    ~InFlight() { count.fetch_sub(1, std::memory_order_acq_rel); }
   } in_flight{function->records_in_flight};
   if (function->finalized.load(std::memory_order_seq_cst)) return;
   if (function->logger == nullptr) return;
@@ -940,13 +925,22 @@ void HIPFunction::finish_dispatch_counting() {
   report_missing_dispatches();
 }
 
-// A signal handler can run finalize on a thread that is inside a record
-// callback; that callback cannot end until the handler returns, so it is
-// not waited for.
+// Bounded: a crash signal (SIGSEGV, SIGABRT) finalizes in its handler, which
+// can interrupt a record callback that then never ends.
 void HIPFunction::wait_for_record_callbacks() {
-  while (records_in_flight.load(std::memory_order_seq_cst) >
-         records_on_this_thread.load(std::memory_order_relaxed))
+  using clock = std::chrono::steady_clock;
+  const auto deadline = clock::now() + std::chrono::seconds(5);
+  while (records_in_flight.load(std::memory_order_seq_cst) != 0) {
+    if (clock::now() >= deadline) {
+      dftracer_logging_real_fprintf()(
+          stderr,
+          "[DFTRACER] GPU counters: finalize stops waiting for %u counter "
+          "callbacks\n",
+          static_cast<unsigned>(records_in_flight.load()));
+      return;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
 }
 
 void HIPFunction::report_missing_dispatches() {

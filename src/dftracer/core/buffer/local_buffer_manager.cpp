@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <new>
@@ -27,6 +28,13 @@ namespace dftracer {
 namespace {
 
 std::atomic<LocalBufferManager*> fork_owner{nullptr};
+
+#ifdef DFTRACER_DEBUG
+// Test hook (debug builds only): DFTRACER_TEST_APPEND_HOLD_US, read once in
+// initialize(), holds a thread's buffer lock that long in each append, so
+// test_signal_teardown_locked lands a signal inside it.
+std::atomic<unsigned> test_append_hold_us{0};
+#endif
 
 constexpr size_t kMaxThreadChunk = 1024 * 1024;
 // Blocks waiting for the writer before a full thread compresses its own.
@@ -488,6 +496,11 @@ void LocalBufferManager::append(RecordKind kind, Fill fill) {
       if (tb->data == nullptr) return;
       tb->encoder.reset();
     }
+#ifdef DFTRACER_DEBUG
+    const unsigned hold_us =
+        test_append_hold_us.load(std::memory_order_relaxed);
+    if (hold_us != 0) usleep(hold_us);
+#endif
     char* at = tb->data + tb->pos;
     const size_t size = fill(at + kRecordHead, *tb);
     if (size == 0) return;
@@ -559,6 +572,12 @@ int LocalBufferManager::initialize(const char* filename,
   this->compressor->initialize(this->config->write_buffer_size);
   this->serializer->initialize(buffer, hostname_hash);
   fork_owner.store(this, std::memory_order_release);
+#ifdef DFTRACER_DEBUG
+  const char* hold = getenv("DFTRACER_TEST_APPEND_HOLD_US");
+  test_append_hold_us.store(
+      hold != nullptr ? static_cast<unsigned>(strtoul(hold, nullptr, 10)) : 0u,
+      std::memory_order_relaxed);
+#endif
   // Everything this object needs (config, buffer, compressor, serializer) is
   // now wired. Only from here is it safe for an asynchronous producer to log.
   ready.store(true, std::memory_order_release);

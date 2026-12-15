@@ -7,12 +7,17 @@
 
 #include <dftracer/core/common/logging.h>
 #include <dftracer/core/common/singleton.h>
+#include <dftracer/core/common/tracer_scope.h>
 #include <dftracer/core/utils/posix_bypass.h>
+#include <errno.h>
 #include <execinfo.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -90,12 +95,99 @@ inline void dftracer_reraise(int sig) {  // GCOVR_EXCL_START
   sa_dfl.sa_flags = 0;
   sigaction(sig, &sa_dfl, nullptr);
   fflush(stderr);
+  // A handler runs with its own signal blocked, so raise() alone would wait.
+  sigset_t one;
+  sigemptyset(&one);
+  sigaddset(&one, sig);
+  pthread_sigmask(SIG_UNBLOCK, &one, nullptr);
   raise(sig);
   // If raise somehow returns, fall back to _Exit so we always die.
   _Exit(128 + sig);
 }  // GCOVR_EXCL_STOP
 
+// A signal that ends the run (SIGINT, SIGTERM, SIGHUP, SIGUSR1) is finalized
+// on a thread of its own, not in the handler: the handler can interrupt a
+// thread that holds a tracer lock which finalize then waits for forever.
+// The handler only writes the signal to a pipe and returns.
+inline int dftracer_teardown_pipe[2] = {-1, -1};
+// The process the teardown thread runs in. A fork child has no such thread
+// until set_signal() runs in it, so it finalizes in the handler.
+inline std::atomic<pid_t> dftracer_teardown_pid{0};
+inline std::atomic<bool> dftracer_teardown_requested{false};
+
+inline bool dftracer_is_teardown_signal(int sig) {
+  return sig == SIGINT || sig == SIGTERM || sig == SIGHUP || sig == SIGUSR1;
+}
+
+inline void* dftracer_teardown_main(void*) {  // GCOVR_EXCL_START
+  dftracer::TracerScope scope;
+  int sig = 0;
+  ssize_t n;
+  do {
+    n = dftracer::POSIXBypass::get_instance().read(dftracer_teardown_pipe[0],
+                                                   &sig, sizeof(sig));
+  } while (n < 0 && errno == EINTR);
+  if (n != static_cast<ssize_t>(sizeof(sig))) return nullptr;
+  DFTRACER_LOG_ERROR("signal caught %d", sig);
+  dft_finalize();
+  dftracer_reraise(sig);
+  return nullptr;
+}  // GCOVR_EXCL_STOP
+
+inline void dftracer_close_teardown_pipe() {
+  for (int& fd : dftracer_teardown_pipe) {
+    if (fd >= 0) dftracer::POSIXBypass::get_instance().close(fd);
+    fd = -1;
+  }
+}
+
+inline void dftracer_start_teardown_thread() {
+  dftracer::TracerScope scope;
+  const pid_t pid = getpid();
+  if (dftracer_teardown_pid.load() == pid) return;
+  // A fork child's inherited pipe still wakes the parent's thread.
+  dftracer_close_teardown_pipe();
+  if (pipe(dftracer_teardown_pipe) != 0) {
+    dftracer_teardown_pipe[0] = dftracer_teardown_pipe[1] = -1;
+    return;
+  }
+  for (int fd : dftracer_teardown_pipe) fcntl(fd, F_SETFD, FD_CLOEXEC);
+  dftracer_teardown_requested.store(false);
+  sigset_t all, old;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &old);
+  pthread_t tid;
+  const bool started =
+      pthread_create(&tid, nullptr, &dftracer_teardown_main, nullptr) == 0;
+  pthread_sigmask(SIG_SETMASK, &old, nullptr);
+  if (!started) {
+    dftracer_close_teardown_pipe();
+    return;
+  }
+  pthread_detach(tid);
+  dftracer_teardown_pid.store(pid);
+}
+
+// True when the teardown thread takes sig. A repeat of the signal while it
+// runs is dropped, so a second SIGTERM does not cut the trace short.
+inline bool dftracer_hand_off_signal(int sig) {  // GCOVR_EXCL_START
+  if (!dftracer_is_teardown_signal(sig) ||
+      dftracer_teardown_pid.load() != getpid())
+    return false;
+  if (dftracer_teardown_requested.exchange(true)) return true;
+  const int saved_errno = errno;
+  ssize_t n;
+  do {
+    n = dftracer::POSIXBypass::get_instance().write(dftracer_teardown_pipe[1],
+                                                    &sig, sizeof(sig));
+  } while (n < 0 && errno == EINTR);
+  errno = saved_errno;
+  return n == static_cast<ssize_t>(sizeof(sig));
+}  // GCOVR_EXCL_STOP
+
+// The hand-off comes first: logging and backtrace() take locks.
 inline void signal_handler(int sig) {  // GCOVR_EXCL_START
+  if (dftracer_hand_off_signal(sig)) return;
   DFTRACER_LOG_DEBUG("signal_handler");
   switch (sig) {
     case SIGINT:
@@ -106,11 +198,11 @@ inline void signal_handler(int sig) {  // GCOVR_EXCL_START
       break;
     }
     default: {
-      DFTRACER_LOG_ERROR("signal caught %d", sig);
       // Capture and emit stack trace BEFORE finalize: if the heap is
       // corrupted (e.g. SIGABRT from free/malloc), dft_finalize() may
       // re-abort and we would never reach backtrace() otherwise.
       dftracer_dump_stack();
+      DFTRACER_LOG_ERROR("signal caught %d", sig);
       dft_finalize();
       dftracer_reraise(sig);
     }
@@ -118,6 +210,7 @@ inline void signal_handler(int sig) {  // GCOVR_EXCL_START
 }  // GCOVR_EXCL_STOP
 
 inline void signal_handler_simple(int sig) {  // GCOVR_EXCL_START
+  if (dftracer_hand_off_signal(sig)) return;
   DFTRACER_LOG_DEBUG("signal_handler");
   DFTRACER_LOG_INFO("signal caught %d", sig);
   dft_finalize();
@@ -127,6 +220,7 @@ inline void signal_handler_simple(int sig) {  // GCOVR_EXCL_START
 inline void set_signal(bool debug_symbols = true) {
   DFTRACER_LOG_DEBUG("set_signal");
   set_terminate_handler();
+  dftracer_start_teardown_thread();
   struct sigaction sa;
   if (debug_symbols)
     sa.sa_handler = signal_handler;
