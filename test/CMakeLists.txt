@@ -17,6 +17,13 @@ function(df_add_test)
     set_property(GLOBAL PROPERTY DFTRACER_TEST_COMMAND_${ARGV0} "${_command}")
 endfunction()
 
+# A pip build runs CMake from a temporary folder that pip deletes after the
+# build, so tests that run cmake take one that stays.
+find_program(SYSTEM_CMAKE cmake PATHS /usr/bin /usr/local/bin NO_DEFAULT_PATH)
+if(NOT SYSTEM_CMAKE)
+    set(SYSTEM_CMAKE ${CMAKE_COMMAND})
+endif()
+
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(test_cpp cpp/test.cpp)
@@ -1008,7 +1015,7 @@ if(DFTRACER_MPI_ENABLE)
 
     # Preloads the ranks only. Via the test ENVIRONMENT it would also reach the
     # launcher, and tracing mpirun/hydra deadlocks their signal handlers.
-    set(_dftracer_mpi_preload_prefix ${CMAKE_COMMAND} -E env
+    set(_dftracer_mpi_preload_prefix ${SYSTEM_CMAKE} -E env
         LD_PRELOAD=${DFTRACER_TEST_PRELOAD_DIR}libdftracer_preload_dbg.so
         DFTRACER_INIT=PRELOAD)
 
@@ -1305,7 +1312,7 @@ set_tests_properties(check_file_exists_${test_name} PROPERTIES DEPENDS ${test_na
 # (cpp-logger, brahma, ...), since wheels and installs do not ship those.
 set(test_name test_public_headers_self_contained)
 add_test(NAME ${test_name}
-    COMMAND ${CMAKE_COMMAND}
+    COMMAND ${SYSTEM_CMAKE}
     "-DHEADERS=${DFTRACER_CORE_PUBLIC_INCLUDE}"
     -DSOURCE_ROOT=${PROJECT_SOURCE_DIR}/include
     -DSTAGE_DIR=${CMAKE_CURRENT_BINARY_DIR}/public_headers
@@ -1316,7 +1323,6 @@ add_test(NAME ${test_name}
 )
 
 set(test_name test_package_find_build_tree)
-find_program(SYSTEM_CMAKE cmake PATHS /usr/bin /usr/local/bin NO_DEFAULT_PATH)
 set(_dftracer_package_find_cmake_args
     -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
     -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
