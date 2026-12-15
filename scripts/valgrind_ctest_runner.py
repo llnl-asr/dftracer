@@ -191,6 +191,15 @@ def should_skip_valgrind(test_obj: dict) -> tuple[bool, str, str]:
     if name == "unit_test_service":
         return True, "service startup test (known external libnl noise)", "other"
 
+    # The check reads the trace of the test it follows, which is skipped too.
+    if "signal_teardown" in name:
+        return (
+            True,
+            "signal teardown test (this runner turns signal binding off, and "
+            "valgrind 3.18 in CI hangs on the test's self-sent SIGTERM)",
+            "other",
+        )
+
     # Same rule as valgrind_ctest_python_runner.is_python_ctest: a test run
     # through a wrapper (mpiexec, the pc_ twin script) that ends in Python is
     # a Python test too, so the two runners split the tests between them.
