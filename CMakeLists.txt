@@ -593,8 +593,11 @@ else()
                         list(APPEND DEPENDENCY_LIBRARY_DIRS ${YAML_CPP_LIBRARY_DIR})
                 endif()
 
-                set(DEPENDENCY_LIB ${DEPENDENCY_LIB} -L${YAML_CPP_LIBRARY_DIR} ${YAML_CPP_LIBRARIES})
-                list(APPEND DEPENDENCY_LIBRARY_DIRS ${YAML_CPP_LIBRARY_DIR})
+                # The yaml-cpp folder goes on the core targets as a link
+                # directory, which CMake quotes; a -L flag in this list would
+                # split at a space in the path.
+                set(DFTRACER_YAML_CPP_LINK_DIR "${YAML_CPP_LIBRARY_DIR}")
+                set(DEPENDENCY_LIB ${DEPENDENCY_LIB} ${YAML_CPP_LIBRARIES})
         else()
                 message(FATAL_ERROR "-- [DFTRACER] yaml-cpp is needed for ${PROJECT_NAME} build")
         endif()
@@ -1353,6 +1356,9 @@ else()
         target_compile_definitions(${PROJECT_NAME}_core PUBLIC
                 DFTRACER_LOGGER_LEVEL_ERROR ${DFTRACER_BRAHMA_DEFINITIONS})
         target_link_libraries(${PROJECT_NAME}_core PUBLIC ${DEPENDENCY_LIB})
+        if(DFTRACER_YAML_CPP_LINK_DIR)
+                target_link_directories(${PROJECT_NAME}_core PUBLIC "${DFTRACER_YAML_CPP_LINK_DIR}")
+        endif()
         target_link_libraries(${PROJECT_NAME}_core PRIVATE ${DFTRACER_BRAHMA_CORE_LIB})
         dftracer_compose_library(${PROJECT_NAME}_core_dbg
                 BASE ${PROJECT_NAME}_core_base_dbg
@@ -1361,6 +1367,9 @@ else()
         add_library(dftracer::dftracer_core_dbg ALIAS ${PROJECT_NAME}_core_dbg)
         target_compile_definitions(${PROJECT_NAME}_core_dbg PUBLIC ${DFTRACER_BRAHMA_DEFINITIONS})
         target_link_libraries(${PROJECT_NAME}_core_dbg PUBLIC ${DEPENDENCY_LIB} ${DFTRACER_CPP_LOGGER_LIB})
+        if(DFTRACER_YAML_CPP_LINK_DIR)
+                target_link_directories(${PROJECT_NAME}_core_dbg PUBLIC "${DFTRACER_YAML_CPP_LINK_DIR}")
+        endif()
         target_link_libraries(${PROJECT_NAME}_core_dbg PRIVATE ${DFTRACER_BRAHMA_CORE_LIB})
         foreach(_isal_user ${PROJECT_NAME}_core_base ${PROJECT_NAME}_core_base_dbg)
                 add_dependencies(${_isal_user} dftracer_isal)
@@ -1559,10 +1568,16 @@ else()
         if(DEFINED DFTRACER_CXX_STDLIB AND EXISTS "${DFTRACER_CXX_STDLIB}")
                 set(_dftracer_stdlib "${DFTRACER_CXX_STDLIB}")
         endif()
+        # The yaml-cpp folder, which the core targets get as a link
+        # directory; compose turns a -L item back into a quoted one.
+        set(_dftracer_yaml_cpp_dir_flag "")
+        if(DFTRACER_YAML_CPP_LINK_DIR)
+                set(_dftracer_yaml_cpp_dir_flag "-L${DFTRACER_YAML_CPP_LINK_DIR}")
+        endif()
         dftracer_resolve_link_items(_dftracer_core_link ${DFTRACER_BRAHMA_CORE_LIB} ${DEPENDENCY_LIB}
-                ${_dftracer_stdlib})
+                ${_dftracer_yaml_cpp_dir_flag} ${_dftracer_stdlib})
         dftracer_resolve_link_items(_dftracer_core_link_dbg ${DFTRACER_BRAHMA_CORE_LIB} ${DEPENDENCY_LIB}
-                ${DFTRACER_CPP_LOGGER_LIB} ${_dftracer_stdlib})
+                ${_dftracer_yaml_cpp_dir_flag} ${DFTRACER_CPP_LOGGER_LIB} ${_dftracer_stdlib})
         # Static archives the core links (brahma) travel with the tree.
         dftracer_bundle_link_items(_dftracer_core_link _dftracer_core_archives core
                 ${_dftracer_core_link})
@@ -1698,7 +1713,7 @@ set(DFTRACER_COMPONENT_LINK "@_dftracer_link@")
         if(DFTRACER_BUILD_PYTHON_BINDINGS)
                 install(CODE "
                 set(_dftracer_python_exe \"${DFTRACER_PYTHON_EXE}\")
-                set(_dftracer_service_src \"${CMAKE_INSTALL_PREFIX}/bin/dftracer_service\")
+                set(_dftracer_service_src \"\${CMAKE_INSTALL_PREFIX}/bin/dftracer_service\")
 
                 if(\"\${_dftracer_python_exe}\" STREQUAL \"\")
                         message(FATAL_ERROR \"DFTRACER_PYTHON_EXE must be set to create dftracer_service venv/bin symlink\")
@@ -1757,22 +1772,21 @@ set(DFTRACER_COMPONENT_LINK "@_dftracer_link@")
                 install(TARGETS ${PROJECT_NAME}
                         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
                         PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-                file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/symlink.sh CONTENT "mkdir -p ${MAIN_PYTHON_SITE_PACKAGES}/dftracer;echo -- Installing: symlink ${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${PROJECT_NAME}> from ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}>;ln -sf ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}> ${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${PROJECT_NAME}>")
-                install(CODE "execute_process(
-                COMMAND bash -c \"set -e
-                chmod +x ${CMAKE_BINARY_DIR}/symlink.sh
-                . ${CMAKE_BINARY_DIR}/symlink.sh
-                \")")
-
                 install(TARGETS ${PROJECT_NAME}_dbg
                         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
                         PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-                file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/symlink_dbg.sh CONTENT "mkdir -p ${MAIN_PYTHON_SITE_PACKAGES}/dftracer;echo -- Installing: symlink ${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${PROJECT_NAME}_dbg> from ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}_dbg>;ln -sf ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}_dbg> ${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${PROJECT_NAME}_dbg>")
-                install(CODE "execute_process(
-                COMMAND bash -c \"set -e
-                chmod +x ${CMAKE_BINARY_DIR}/symlink_dbg.sh
-                . ${CMAKE_BINARY_DIR}/symlink_dbg.sh
-                \")")
+                # Links each module from site-packages. CMake commands, not a
+                # shell script, so a path with a space stays whole. A failure
+                # does not stop the install, as before.
+                foreach(_py_target ${PROJECT_NAME} ${PROJECT_NAME}_dbg)
+                        # The prefix of the install, which --prefix can change.
+                        set(_py_lib "\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${_py_target}>")
+                        set(_py_link "${MAIN_PYTHON_SITE_PACKAGES}/dftracer/$<TARGET_FILE_NAME:${_py_target}>")
+                        install(CODE "
+                execute_process(COMMAND \"${CMAKE_COMMAND}\" -E make_directory \"${MAIN_PYTHON_SITE_PACKAGES}/dftracer\")
+                message(STATUS \"Installing: symlink ${_py_link} from ${_py_lib}\")
+                file(CREATE_LINK \"${_py_lib}\" \"${_py_link}\" RESULT _dft_link_result SYMBOLIC)")
+                endforeach()
         endif()
 
         include(cmake/modules/DFTracerPreloadHelper.cmake)

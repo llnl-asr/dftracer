@@ -35,6 +35,7 @@ find_program(DFTRACER_MAKE_EXECUTABLE NAMES gmake make REQUIRED)
 
 set(_isal_depends "")
 set(_isal_make_args "")
+set(_isal_patch "")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   find_program(DFTRACER_NASM_EXECUTABLE nasm)
   # ISA-L wants nasm 2.15 or later; an older one is replaced like a missing one.
@@ -70,7 +71,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     list(APPEND _isal_depends dftracer_nasm)
   endif()
   message(STATUS "[DFTRACER] nasm for ISA-L: ${_nasm}")
-  list(APPEND _isal_make_args "AS=${_nasm}")
+  if(IS_ABSOLUTE "${_nasm}")
+    # ISA-L's make splits AS at spaces, so it runs nasm through a link in its
+    # own source folder (its make runs there), which works in a build folder
+    # with a space.
+    set(_isal_patch ${CMAKE_COMMAND} -E create_symlink ${_nasm} nasm)
+    list(APPEND _isal_make_args AS=./nasm)
+  else()
+    # A bare name, found on PATH by make.
+    list(APPEND _isal_make_args AS=${_nasm})
+  endif()
 endif()
 
 set(_isal_prefix ${CMAKE_BINARY_DIR}/_deps/isal)
@@ -86,6 +96,7 @@ ExternalProject_Add(
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   DEPENDS ${_isal_depends}
   BUILD_IN_SOURCE TRUE
+  PATCH_COMMAND ${_isal_patch}
   CONFIGURE_COMMAND ""
   BUILD_COMMAND ${DFTRACER_MAKE_EXECUTABLE} -f Makefile.unx -j${_dft_jobs} lib
                 "CC=${CMAKE_C_COMPILER} -fPIC" ${_isal_make_args}
