@@ -789,7 +789,8 @@ void DFTLogger::log_site_service(const dftracer::SiteInfo& info,
                                  TimeResolution duration,
                                  const dftracer::EventDraft::Entry* args) {
   const int index = increment_index();
-  if (__builtin_expect(!mpi_event, 0) && dftracer_module_mpi_rank != nullptr)
+  if (__builtin_expect(!mpi_event.load(std::memory_order_relaxed), 0) &&
+      dftracer_module_mpi_rank != nullptr)
     handle_mpi(dftracer_tid ? df_gettid() : 0);
   if (this->buffer_manager == nullptr) return;
   // The thread id comes from the thread's ring slot, which keeps it.
