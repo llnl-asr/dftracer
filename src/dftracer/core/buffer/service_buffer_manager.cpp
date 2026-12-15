@@ -632,11 +632,11 @@ void ServiceBufferManager::set_rank(const int& r) {
                [&](ipc::ByteWriter& w) { w.put(static_cast<int32_t>(r)); });
 }
 
-void ServiceBufferManager::log_data_event(
+bool ServiceBufferManager::log_data_event(
     int index, std::string_view event_name, std::string_view category,
     TraceEventType type, TimeResolution start_time, TimeResolution duration,
     const dftracer::EventDraft* args, ProcessID process_id, ThreadID tid) {
-  if (!is_ready()) return;
+  if (!is_ready()) return false;
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(BUFFER));
   const uint8_t flags = static_cast<uint8_t>(
       event_flags_ |
@@ -646,17 +646,19 @@ void ServiceBufferManager::log_data_event(
   // DATA path, which waits for room and else spills.
   if (emit_compact(index, event_name, category, type, start_time, duration,
                    args, process_id, tid, flags))
-    return;
+    return true;
   if (emit(SHM_KIND_DATA, [&](ipc::ByteWriter& w) {
         ipc::encode_event_entries(w, index, event_name, category, type,
                                   start_time, duration, args, process_id, tid,
                                   flags);
       }))
-    return;
+    return true;
+  bool logged = false;
   spill([&](LocalBufferManager& m) {
-    m.log_data_event(index, event_name, category, type, start_time, duration,
-                     args, process_id, tid);
+    logged = m.log_data_event(index, event_name, category, type, start_time,
+                              duration, args, process_id, tid);
   });
+  return logged;
 }
 
 bool ServiceBufferManager::log_site_event(const dftracer::SiteEvent& e) {

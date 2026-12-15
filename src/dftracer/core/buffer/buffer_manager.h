@@ -82,8 +82,9 @@ class BufferManager {
   virtual int finalize(int index, ProcessID process_id) = 0;
 
   // A data event with the args its caller encoded. Does not take ownership
-  // of `args`, which may be null.
-  virtual void log_data_event(int index, std::string_view event_name,
+  // of `args`, which may be null. False when the event is dropped, such as
+  // before initialize() or when no memory is left for it.
+  virtual bool log_data_event(int index, std::string_view event_name,
                               std::string_view category, TraceEventType type,
                               TimeResolution start_time,
                               TimeResolution duration,

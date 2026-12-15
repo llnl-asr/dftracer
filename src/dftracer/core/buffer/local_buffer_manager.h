@@ -75,7 +75,7 @@ class LocalBufferManager : public BufferManager {
   // Compress and write the buffer and every open aggregate, then fflush.
   void flush() override;
 
-  void log_data_event(int index, std::string_view event_name,
+  bool log_data_event(int index, std::string_view event_name,
                       std::string_view category, TraceEventType type,
                       TimeResolution start_time, TimeResolution duration,
                       const dftracer::EventDraft* args, ProcessID process_id,
@@ -139,17 +139,18 @@ class LocalBufferManager : public BufferManager {
   void compress_and_write_if_needed(size_t size, bool force = false);
   // Serializes into thread-local scratch, then appends to the thread's buffer.
   template <class Serialize>
-  void log_line(Serialize serialize);
+  bool log_line(Serialize serialize);
   enum class RecordKind : uint8_t { LINE, EVENT, COMPACT };
   // Appends a record whose payload `fill(out, tb)` writes (at most
   // DFTRACER_SERIALIZATION_EVENT_MAX bytes) and returns the size of; 0 drops
-  // it.
+  // it. True when the record is in the buffer.
   template <class Fill>
-  void append(RecordKind kind, Fill fill);
+  bool append(RecordKind kind, Fill fill);
   // Appends an EVENT record that `encode(ByteWriter&)` writes; false when it
-  // does not fit one record, which is then dropped.
+  // does not fit one record, which is then dropped. `logged` says whether
+  // the buffer took it.
   template <class Encode>
-  bool append_ring_event(Encode encode);
+  bool append_ring_event(Encode encode, bool& logged);
   uint8_t event_flags(TraceEventType type) const {
     return static_cast<uint8_t>(
         include_metadata_flag |

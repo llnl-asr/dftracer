@@ -900,9 +900,9 @@ void HIPFunction::counter_record_callback(dft_counting_data_t dispatch_data,
   // log_draft, not log: DFTRACER_MIN_DURATION_NS must not drop a launch.
   dftracer::TracerScope scope;
   auto& logger = function->logger;
-  if (logger->log_draft_if_ready(logger->event_tid(), event_name, "GPU_COUNTER",
-                                 TraceEventType::TRACE_TYPE_HIP, start,
-                                 duration, metadata))
+  if (logger->log_draft(logger->event_tid(), event_name, "GPU_COUNTER",
+                        TraceEventType::TRACE_TYPE_HIP, start, duration,
+                        metadata))
     function->counted_dispatches.fetch_add(1, std::memory_order_relaxed);
 }
 

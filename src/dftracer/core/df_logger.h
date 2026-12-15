@@ -624,30 +624,21 @@ class DFTLogger {
               duration, args);
   }
 
-  // log_draft that says whether the buffer was ready to take the event.
-  inline bool log_draft_if_ready(ThreadID tid, std::string_view event_name,
-                                 std::string_view category, TraceEventType type,
-                                 TimeResolution start_time,
-                                 TimeResolution duration,
-                                 const dftracer::EventDraft* args) {
-    auto buffer = this->buffer_manager;
-    if (buffer == nullptr || !buffer->is_ready()) return false;
-    log_draft(tid, event_name, category, type, start_time, duration, args);
-    return true;
-  }
-
   // The tid that log() would give an event of this thread.
   inline ThreadID event_tid() const { return dftracer_tid ? df_gettid() : 0; }
 
-  inline void log_draft(ThreadID tid, std::string_view event_name,
+  // True when the buffer took the event.
+  inline bool log_draft(ThreadID tid, std::string_view event_name,
                         std::string_view category, TraceEventType type,
                         TimeResolution start_time, TimeResolution duration,
                         const dftracer::EventDraft* args) {
+    bool logged = false;
     emit(tid, type, [&](int index) {
-      this->buffer_manager->log_data_event(index, event_name, category, type,
-                                           start_time, duration, args,
-                                           this->process_id, tid);
+      logged = this->buffer_manager->log_data_event(
+          index, event_name, category, type, start_time, duration, args,
+          this->process_id, tid);
     });
+    return logged;
   }
 
   // Read before writing: a store, even of the same value, takes the cache

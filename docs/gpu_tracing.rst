@@ -211,8 +211,9 @@ and kernel dispatch events are off in this mode.
   app once for each pass.
 * At exit, dftracer prints on stderr how many launches got no counter record
   and how many ran on a skipped GPU, if any. A launch on a skipped GPU has no
-  event, so its ``dispatch_id`` is a gap in the trace. The report counts the
-  events that dftracer gave to its buffer, so check the trace itself to be sure
-  that no event was lost. ``dispatch_id`` counts from 1 in each process, so for
+  event, so its ``dispatch_id`` is a gap in the trace. A launch whose event the
+  trace buffer dropped also counts as one with no record. To be sure that no
+  event was lost, also check the trace itself. ``dispatch_id`` counts from 1 in
+  each process, so for
   each process the values must run from 1 to the number of ``KERNEL_DISPATCH``
   events of the matching process in the timing run, with no gap.
