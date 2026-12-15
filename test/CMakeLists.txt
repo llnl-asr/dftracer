@@ -1517,6 +1517,36 @@ if(DFTRACER_CUDA_TRACING_ENABLE)
     set_property(TEST check_cuda_trace_${test_name} PROPERTY SKIP_RETURN_CODE 77)
 endif()
 
+# ── HIP counter mode ─────────────────────────────────────────────────────────
+# A HIP build runs 200 memsets with DFTRACER_GPU_COUNTERS set and checks one
+# GPU_COUNTER event per launch, also with a minimum duration and aggregation
+# that would drop or merge short events. Both tests skip (77) without an AMD
+# GPU.
+if(DFTRACER_HIP_TRACING_ENABLE)
+    find_package(hip QUIET)
+    if(hip_FOUND)
+        add_executable(test_hip_counters hip/test_hip_counters.cpp)
+        target_link_libraries(test_hip_counters ${PROJECT_NAME}_core_dbg hip::host)
+        add_dependencies(test_hip_counters ${PROJECT_NAME}_core_dbg)
+
+        set(test_name test_hip_counters_run)
+        df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_hip_counters)
+        set_common_properties(${test_name})
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT
+            DFTRACER_GPU_COUNTERS=SQ_WAVES DFTRACER_MIN_DURATION_NS=1000000000
+            DFTRACER_ENABLE_AGGREGATION=1)
+        set_property(TEST ${test_name} PROPERTY SKIP_RETURN_CODE 77)
+        df_clean_traces(${test_name})
+
+        df_add_test(check_${test_name}
+            ${DFTRACER_PYTHON_EXE} ${CMAKE_CURRENT_SOURCE_DIR}/hip/check_hip_counters.py
+            200 SQ_WAVES "${CMAKE_CURRENT_BINARY_DIR}/${test_name}*.pfw*"
+            "${CMAKE_CURRENT_BINARY_DIR}/.${test_name}.status")
+        set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
+        set_property(TEST check_${test_name} PROPERTY SKIP_RETURN_CODE 77)
+    endif()
+endif()
+
 # Add unit tests subdirectory
 add_subdirectory(unit)
 
