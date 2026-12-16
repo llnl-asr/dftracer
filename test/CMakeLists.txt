@@ -17,6 +17,13 @@ function(df_add_test)
     set_property(GLOBAL PROPERTY DFTRACER_TEST_COMMAND_${ARGV0} "${_command}")
 endfunction()
 
+# A pip build runs CMake from a temporary folder that pip deletes after the
+# build, so tests that run cmake take one that stays.
+find_program(SYSTEM_CMAKE cmake PATHS /usr/bin /usr/local/bin NO_DEFAULT_PATH)
+if(NOT SYSTEM_CMAKE)
+    set(SYSTEM_CMAKE ${CMAKE_COMMAND})
+endif()
+
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(test_cpp cpp/test.cpp)
@@ -448,6 +455,41 @@ set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=PRELOAD
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_WRITE_BUFFER_SIZE=4096)
 set_tests_properties(${test_name} PROPERTIES TIMEOUT 300)
 # Its event count depends on timing, so its twin checks only that it finishes.
+set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
+
+# SIGTERM on a thread that logs: the trace is written and the process ends.
+add_executable(test_signal_teardown c/test_signal_teardown.c)
+target_link_libraries(test_signal_teardown ${PROJECT_NAME}_core_dbg pthread)
+add_dependencies(test_signal_teardown ${PROJECT_NAME}_core_dbg)
+set(test_name test_signal_teardown)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/${test_name})
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
+set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
+df_clean_traces(${test_name})
+# The newest trace is the last child's: finalize wrote its end event.
+df_add_test(check_events_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_events_present.sh
+    "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw.gz" busy end=1)
+set_tests_properties(check_events_${test_name} PROPERTIES DEPENDS ${test_name})
+set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
+# A traced parent: SIGTERM to each forked child must not end the parent.
+set(test_name test_signal_teardown_fork)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_signal_teardown --init-parent)
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
+set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
+set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
+# Each event holds its thread's buffer lock for 1 ms (a debug build hook), so
+# SIGTERM lands while a thread holds it.
+set(test_name test_signal_teardown_locked)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_signal_teardown)
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_TEST_APPEND_HOLD_US=1000)
+set_tests_properties(${test_name} PROPERTIES TIMEOUT 900)
 set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
 
 # DFTRACER_MIN_DURATION_NS: regions shorter than it are not traced; the
@@ -973,7 +1015,7 @@ if(DFTRACER_MPI_ENABLE)
 
     # Preloads the ranks only. Via the test ENVIRONMENT it would also reach the
     # launcher, and tracing mpirun/hydra deadlocks their signal handlers.
-    set(_dftracer_mpi_preload_prefix ${CMAKE_COMMAND} -E env
+    set(_dftracer_mpi_preload_prefix ${SYSTEM_CMAKE} -E env
         LD_PRELOAD=${DFTRACER_TEST_PRELOAD_DIR}libdftracer_preload_dbg.so
         DFTRACER_INIT=PRELOAD)
 
@@ -1270,7 +1312,7 @@ set_tests_properties(check_file_exists_${test_name} PROPERTIES DEPENDS ${test_na
 # (cpp-logger, brahma, ...), since wheels and installs do not ship those.
 set(test_name test_public_headers_self_contained)
 add_test(NAME ${test_name}
-    COMMAND ${CMAKE_COMMAND}
+    COMMAND ${SYSTEM_CMAKE}
     "-DHEADERS=${DFTRACER_CORE_PUBLIC_INCLUDE}"
     -DSOURCE_ROOT=${PROJECT_SOURCE_DIR}/include
     -DSTAGE_DIR=${CMAKE_CURRENT_BINARY_DIR}/public_headers
@@ -1281,7 +1323,6 @@ add_test(NAME ${test_name}
 )
 
 set(test_name test_package_find_build_tree)
-find_program(SYSTEM_CMAKE cmake PATHS /usr/bin /usr/local/bin NO_DEFAULT_PATH)
 set(_dftracer_package_find_cmake_args
     -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
     -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
@@ -1515,6 +1556,36 @@ if(DFTRACER_CUDA_TRACING_ENABLE)
         ${CMAKE_CURRENT_BINARY_DIR}/${test_name}*)
     set_tests_properties(check_cuda_trace_${test_name} PROPERTIES DEPENDS ${test_name})
     set_property(TEST check_cuda_trace_${test_name} PROPERTY SKIP_RETURN_CODE 77)
+endif()
+
+# ── HIP counter mode ─────────────────────────────────────────────────────────
+# A HIP build runs 200 memsets with DFTRACER_GPU_COUNTERS set and checks one
+# GPU_COUNTER event per launch, also with a minimum duration and aggregation
+# that would drop or merge short events. Both tests skip (77) without an AMD
+# GPU.
+if(DFTRACER_HIP_TRACING_ENABLE)
+    find_package(hip QUIET)
+    if(hip_FOUND)
+        add_executable(test_hip_counters hip/test_hip_counters.cpp)
+        target_link_libraries(test_hip_counters ${PROJECT_NAME}_core_dbg hip::host)
+        add_dependencies(test_hip_counters ${PROJECT_NAME}_core_dbg)
+
+        set(test_name test_hip_counters_run)
+        df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_hip_counters)
+        set_common_properties(${test_name})
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT
+            DFTRACER_GPU_COUNTERS=SQ_WAVES DFTRACER_MIN_DURATION_NS=1000000000
+            DFTRACER_ENABLE_AGGREGATION=1)
+        set_property(TEST ${test_name} PROPERTY SKIP_RETURN_CODE 77)
+        df_clean_traces(${test_name})
+
+        df_add_test(check_${test_name}
+            ${DFTRACER_PYTHON_EXE} ${CMAKE_CURRENT_SOURCE_DIR}/hip/check_hip_counters.py
+            200 SQ_WAVES "${CMAKE_CURRENT_BINARY_DIR}/${test_name}*.pfw*"
+            "${CMAKE_CURRENT_BINARY_DIR}/.${test_name}.status")
+        set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
+        set_property(TEST check_${test_name} PROPERTY SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 # Add unit tests subdirectory

@@ -154,6 +154,9 @@ function(dftracer_install_external_project name version var_name url tag install
       "-DCMAKE_INSTALL_PREFIX=${install_prefix}"
       "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
       "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      # Old projects such as yaml-cpp 0.6 add their build folder to the user
+      # package registry, where a later build of another tree finds it.
+      "-DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON"
       ${configure_args}
       BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --parallel
       # --prefix rather than the install target: a sub-build directory left over

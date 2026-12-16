@@ -75,6 +75,10 @@ class ConfigurationManager {
   bool papi_multiplex;
   size_t papi_sample_interval_ms;
   std::vector<std::string> papi_events;
+  // rocprofiler-sdk counters read for each kernel launch. Non-empty turns the
+  // HIP backend into counter mode: one GPU_COUNTER event per launch, and no
+  // HIP API or kernel trace. All names must fit in one hardware pass.
+  std::vector<std::string> gpu_counters;
   // Node-level power sampling through variorum, in the service. On by default
   // wherever the build found variorum, like the other service collectors: it
   // costs one register read per tick and disables itself on a machine whose

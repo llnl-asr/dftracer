@@ -37,6 +37,12 @@ set(DFTRACER_PACKAGE_TARNAME "${DFTRACER_PACKAGE}")
 
 project(dftracer LANGUAGES C CXX)
 
+# The user package registry (~/.cmake/packages) lists build folders of other
+# trees, so find_package could link a stale yaml-cpp from one of them.
+if(NOT DEFINED CMAKE_FIND_USE_PACKAGE_REGISTRY)
+        set(CMAKE_FIND_USE_PACKAGE_REGISTRY OFF)
+endif()
+
 # Convenience defines
 string(TOUPPER "${PROJECT_NAME}" UPPER_PROJECT_NAME)
 string(TOLOWER "${PROJECT_NAME}" LOWER_PROJECT_NAME)

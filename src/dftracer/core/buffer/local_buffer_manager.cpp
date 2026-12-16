@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <new>
@@ -27,6 +28,13 @@ namespace dftracer {
 namespace {
 
 std::atomic<LocalBufferManager*> fork_owner{nullptr};
+
+#ifdef DFTRACER_DEBUG
+// Test hook (debug builds only): DFTRACER_TEST_APPEND_HOLD_US, read once in
+// initialize(), holds a thread's buffer lock that long in each append, so
+// test_signal_teardown_locked lands a signal inside it.
+std::atomic<unsigned> test_append_hold_us{0};
+#endif
 
 constexpr size_t kMaxThreadChunk = 1024 * 1024;
 // Blocks waiting for the writer before a full thread compresses its own.
@@ -478,33 +486,39 @@ void LocalBufferManager::drain_writer(bool stop) {
 }
 
 template <class Fill>
-void LocalBufferManager::append(RecordKind kind, Fill fill) {
+bool LocalBufferManager::append(RecordKind kind, Fill fill) {
   ThreadBuffer* tb = thread_buffer();
   {
     std::lock_guard<SpinMutex> lock(tb->mtx);
     if (tb->data == nullptr) {
-      if (!is_ready()) return;
+      if (!is_ready()) return false;
       tb->data = take_block();
-      if (tb->data == nullptr) return;
+      if (tb->data == nullptr) return false;
       tb->encoder.reset();
     }
+#ifdef DFTRACER_DEBUG
+    const unsigned hold_us =
+        test_append_hold_us.load(std::memory_order_relaxed);
+    if (hold_us != 0) usleep(hold_us);
+#endif
     char* at = tb->data + tb->pos;
     const size_t size = fill(at + kRecordHead, *tb);
-    if (size == 0) return;
+    if (size == 0) return false;
     const uint16_t n = static_cast<uint16_t>(size);
     std::memcpy(at, &n, sizeof(n));
     at[sizeof(n)] = static_cast<char>(kind);
     tb->pos += kRecordHead + size;
-    if (tb->pos <= chunk_size) return;
+    if (tb->pos <= chunk_size) return true;
     detach_locked(tb);
   }
   submit(tb);
+  return true;
 }
 
 template <class Encode>
-bool LocalBufferManager::append_ring_event(Encode encode) {
+bool LocalBufferManager::append_ring_event(Encode encode, bool& logged) {
   bool fits = true;
-  append(RecordKind::EVENT, [&](char* out, ThreadBuffer&) -> size_t {
+  logged = append(RecordKind::EVENT, [&](char* out, ThreadBuffer&) -> size_t {
     thread_local std::vector<uint8_t> overflow;
     ipc::ByteWriter w(reinterpret_cast<uint8_t*>(out),
                       DFTRACER_SERIALIZATION_EVENT_MAX, overflow);
@@ -516,9 +530,9 @@ bool LocalBufferManager::append_ring_event(Encode encode) {
 }
 
 template <class Serialize>
-void LocalBufferManager::log_line(Serialize serialize) {
-  append(RecordKind::LINE,
-         [&](char* out, ThreadBuffer&) { return serialize(out); });
+bool LocalBufferManager::log_line(Serialize serialize) {
+  return append(RecordKind::LINE,
+                [&](char* out, ThreadBuffer&) { return serialize(out); });
 }
 
 void LocalBufferManager::compress_and_write_if_needed(size_t size, bool force) {
@@ -559,6 +573,12 @@ int LocalBufferManager::initialize(const char* filename,
   this->compressor->initialize(this->config->write_buffer_size);
   this->serializer->initialize(buffer, hostname_hash);
   fork_owner.store(this, std::memory_order_release);
+#ifdef DFTRACER_DEBUG
+  const char* hold = getenv("DFTRACER_TEST_APPEND_HOLD_US");
+  test_append_hold_us.store(
+      hold != nullptr ? static_cast<unsigned>(strtoul(hold, nullptr, 10)) : 0u,
+      std::memory_order_relaxed);
+#endif
   // Everything this object needs (config, buffer, compressor, serializer) is
   // now wired. Only from here is it safe for an asynchronous producer to log.
   ready.store(true, std::memory_order_release);
@@ -621,11 +641,11 @@ void LocalBufferManager::flush() {
   this->writer->flush();
 }
 
-void LocalBufferManager::log_data_event(
+bool LocalBufferManager::log_data_event(
     int index, std::string_view event_name, std::string_view category,
     TraceEventType type, TimeResolution start_time, TimeResolution duration,
     const dftracer::EventDraft* args, ProcessID process_id, ThreadID tid) {
-  if (!is_ready()) return;
+  if (!is_ready()) return false;
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(BUFFER));
   const uint8_t flags = static_cast<uint8_t>(
       event_flags(type) | (args != nullptr ? SHM_EVENT_HAS_METADATA : 0));
@@ -636,21 +656,23 @@ void LocalBufferManager::log_data_event(
                                 start_time, duration, args, process_id, tid,
                                 flags);
     };
-    if (append_ring_event(encode)) return;
+    bool logged = false;
+    if (append_ring_event(encode, logged)) return logged;
     // Too long for one record: the line, cut at the line limit.
     thread_local std::vector<uint8_t> encoded;
     thread_local ipc::DecodedEvent event;
     ipc::ByteWriter w(encoded);
     encode(w);
-    if (!ipc::decode_event(encoded.data(), encoded.size(), event)) return;
-    log_line([&](char* out) { return this->serializer->data(out, event); });
-    return;
+    if (!ipc::decode_event(encoded.data(), encoded.size(), event)) return false;
+    return log_line(
+        [&](char* out) { return this->serializer->data(out, event); });
   }
-  append(RecordKind::COMPACT, [&](char* out, ThreadBuffer& tb) -> size_t {
-    return tb.encoder.event(reinterpret_cast<uint8_t*>(out), index, event_name,
-                            category, type, start_time, duration, args,
-                            process_id, tid, flags);
-  });
+  return append(
+      RecordKind::COMPACT, [&](char* out, ThreadBuffer& tb) -> size_t {
+        return tb.encoder.event(reinterpret_cast<uint8_t*>(out), index,
+                                event_name, category, type, start_time,
+                                duration, args, process_id, tid, flags);
+      });
 }
 
 bool LocalBufferManager::log_site_event(const dftracer::SiteEvent& e) {

@@ -113,8 +113,9 @@ class DFTLogger {
   [[maybe_unused]] bool is_aggregated;
   // Every logging thread sets it.
   std::atomic<bool> has_entry;
-  // Set once the MPI rank has been recorded.
-  bool mpi_event;
+  // Set once a thread takes the job of recording the MPI rank. Atomic, as
+  // profiler threads log while the application's threads do.
+  std::atomic<bool> mpi_event;
   // The fhash of the path each open MPI_File was opened with, keyed by the
   // handle's bits. An MPI-IO call records this fhash, never the handle: a
   // handle is an opaque pointer in OpenMPI and ROMIO and means nothing in a
@@ -515,27 +516,24 @@ class DFTLogger {
   // for it (dftracer_module_mpi_rank in core/brahma/mpi_module.cpp); without
   // the module there is no rank to record.
   inline void handle_mpi(ThreadID tid) {
-    if (!mpi_event && dftracer_module_mpi_rank != nullptr &&
-        !dftracer_mpi_fork_guard().load()) {
-      int rank = 0;
-      if (dftracer_module_mpi_rank(&rank) == 1) {
-        if (this->buffer_manager != nullptr) {
-          this->buffer_manager->set_rank(rank);
-        }
-        this->buffer_manager->log_metadata_event(
-            "rank", std::to_string(rank).c_str(), METADATA_NAME_PROCESS,
-            TraceEventType::TRACE_TYPE_DFTRACER, this->process_id, tid);
-        char process_name[1024];
-        auto size =
-            dftracer_logging_real_sprintf()(process_name, "Rank %d", rank);
-        process_name[size] = '\0';
-        this->buffer_manager->log_metadata_event(
-            process_name, METADATA_NAME_PROCESS_NAME,
-            METADATA_NAME_PROCESS_NAME, TraceEventType::TRACE_TYPE_DFTRACER,
-            this->process_id, tid);
-        mpi_event = true;
-      }
-    }
+    if (mpi_event.load(std::memory_order_relaxed) ||
+        dftracer_module_mpi_rank == nullptr || dftracer_mpi_fork_guard().load())
+      return;
+    int rank = 0;
+    if (dftracer_module_mpi_rank(&rank) != 1) return;
+    auto buffer = this->buffer_manager;
+    if (buffer == nullptr || !buffer->is_ready()) return;
+    if (mpi_event.exchange(true, std::memory_order_acq_rel)) return;
+    buffer->set_rank(rank);
+    buffer->log_metadata_event(
+        "rank", std::to_string(rank).c_str(), METADATA_NAME_PROCESS,
+        TraceEventType::TRACE_TYPE_DFTRACER, this->process_id, tid);
+    char process_name[1024];
+    auto size = dftracer_logging_real_sprintf()(process_name, "Rank %d", rank);
+    process_name[size] = '\0';
+    buffer->log_metadata_event(
+        process_name, METADATA_NAME_PROCESS_NAME, METADATA_NAME_PROCESS_NAME,
+        TraceEventType::TRACE_TYPE_DFTRACER, this->process_id, tid);
   }
 
   // An event shorter than DFTRACER_MIN_DURATION_NS is dropped before it takes
@@ -626,15 +624,21 @@ class DFTLogger {
               duration, args);
   }
 
-  inline void log_draft(ThreadID tid, std::string_view event_name,
+  // The tid that log() would give an event of this thread.
+  inline ThreadID event_tid() const { return dftracer_tid ? df_gettid() : 0; }
+
+  // True when the buffer took the event.
+  inline bool log_draft(ThreadID tid, std::string_view event_name,
                         std::string_view category, TraceEventType type,
                         TimeResolution start_time, TimeResolution duration,
                         const dftracer::EventDraft* args) {
+    bool logged = false;
     emit(tid, type, [&](int index) {
-      this->buffer_manager->log_data_event(index, event_name, category, type,
-                                           start_time, duration, args,
-                                           this->process_id, tid);
+      logged = this->buffer_manager->log_data_event(
+          index, event_name, category, type, start_time, duration, args,
+          this->process_id, tid);
     });
+    return logged;
   }
 
   // Read before writing: a store, even of the same value, takes the cache

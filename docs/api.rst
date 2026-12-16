@@ -116,6 +116,10 @@ Any other value turns it off, where a default of 1 applies.
    DFTRACER_BUILD_VARIORUM          STRING  When ``dftracer-compose`` builds Variorum for ``dftracer_service``: ``auto``, ``always``
                                             or ``never``. Read by ``dftracer-compose``, not by a traced program. See
                                             :doc:`composable_install` (default ``auto``).
+   DFTRACER_GPU_COUNTERS            STRING  Comma-separated rocprofiler-sdk counters, such as ``SQ_WAVES,SQ_INSTS_VALU``, read for
+                                            each kernel launch in a HIP build. Set, the HIP backend writes one ``GPU_COUNTER``
+                                            event per launch and no HIP API or kernel events. The names must fit in one hardware
+                                            pass. See :doc:`gpu_tracing` (default unset).
    DFTRACER_ENABLE_AGGREGATION      INT     Enable aggregation of events (default 1).
    DFTRACER_AGGREGATION_TYPE        STRING  set aggregation type FULL or SELECTIVE (default: SELECTIVE).
                                             Setting ``DFTRACER_ENABLE_AGGREGATION=1`` without a type selects FULL.

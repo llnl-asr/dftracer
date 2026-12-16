@@ -25,6 +25,38 @@
 #include <rocprofiler-sdk/rocprofiler.h>
 
 #include <rocprofiler-sdk/cxx/name_info.hpp>
+#include <vector>
+
+// Dispatch counting: the API was renamed twice.
+//   SDK 0.4 (ROCm 6.2):       dispatch_profile.h,
+//   *_dispatch_profile_counting_*,
+//                             no kernel timestamps in the callback data.
+//   SDK 0.5-0.6 (ROCm 6.3-6.4): dispatch_counting_service.h, profile config.
+//   SDK 1.x (ROCm 7):         counter config, rocprofiler_counter_record_t.
+#include <rocprofiler-sdk/agent.h>
+#include <rocprofiler-sdk/counters.h>
+#if ROCPROFILER_VERSION_MAJOR >= 1
+#include <rocprofiler-sdk/counter_config.h>
+#include <rocprofiler-sdk/dispatch_counting_service.h>
+using dft_counting_data_t = rocprofiler_dispatch_counting_service_data_t;
+using dft_counter_config_t = rocprofiler_counter_config_id_t;
+using dft_counter_record_t = rocprofiler_counter_record_t;
+#define DFT_COUNTING_HAS_TIMESTAMPS 1
+#elif ROCPROFILER_VERSION_MINOR >= 5
+#include <rocprofiler-sdk/dispatch_counting_service.h>
+#include <rocprofiler-sdk/profile_config.h>
+using dft_counting_data_t = rocprofiler_dispatch_counting_service_data_t;
+using dft_counter_config_t = rocprofiler_profile_config_id_t;
+using dft_counter_record_t = rocprofiler_record_counter_t;
+#define DFT_COUNTING_HAS_TIMESTAMPS 1
+#else
+#include <rocprofiler-sdk/dispatch_profile.h>
+#include <rocprofiler-sdk/profile_config.h>
+using dft_counting_data_t = rocprofiler_profile_counting_dispatch_data_t;
+using dft_counter_config_t = rocprofiler_profile_config_id_t;
+using dft_counter_record_t = rocprofiler_record_counter_t;
+#define DFT_COUNTING_HAS_TIMESTAMPS 0
+#endif
 
 namespace conf {
 
@@ -69,6 +101,34 @@ class HIPFunction : public dftracer::GenericFunction {
   // rocprofiler time at which tool_init began. Read from rocprofiler's
   // buffer-flush threads.
   std::atomic<rocprofiler_timestamp_t> trace_start{0};
+  // Counter mode (DFTRACER_GPU_COUNTERS set). Filled in tool_init before the
+  // context starts and only read after, so the SDK callback threads need no
+  // lock for them.
+  bool counter_mode = false;
+  std::unordered_map<uint64_t, dft_counter_config_t> counter_configs;
+  std::unordered_map<uint64_t, std::string> counter_names;
+  // Agent handle to the GPU's KFD node id, which stays the same from run to
+  // run; the handle does not.
+  std::unordered_map<uint64_t, uint32_t> agent_nodes;
+  // Launches given a counter config, launches on a skipped GPU, records
+  // that arrived and records the buffer took, so finalize can wait for the
+  // records on the way and tell how many launches have no event.
+  std::atomic<uint64_t> counting_dispatches{0};
+  std::atomic<uint64_t> uncounted_dispatches{0};
+  std::atomic<uint64_t> arrived_dispatches{0};
+  std::atomic<uint64_t> counted_dispatches{0};
+  // Record callbacks that run now; finalize waits for them before the
+  // logger goes away.
+  std::atomic<uint32_t> records_in_flight{0};
+
+  bool setup_dispatch_counting(const std::vector<std::string>& names);
+  void finish_dispatch_counting();
+  void wait_for_record_callbacks();
+  void report_missing_dispatches();
+
+  // Set once, by the first record: the SDK may run callbacks on more than
+  // one thread at a time.
+  std::once_flag time_diff_once;
   TimeResolution time_diff;
   TimeResolution transform_timestamp(rocprofiler_timestamp_t timestamp);
   TimeResolution transform_time(rocprofiler_timestamp_t end_time,
@@ -89,6 +149,16 @@ class HIPFunction : public dftracer::GenericFunction {
                                     rocprofiler_record_header_t** headers,
                                     size_t num_headers, void* user_data,
                                     uint64_t drop_count);
+
+  static void dispatch_counting_callback(dft_counting_data_t dispatch_data,
+                                         dft_counter_config_t* config,
+                                         rocprofiler_user_data_t* user_data,
+                                         void* callback_data);
+  static void counter_record_callback(dft_counting_data_t dispatch_data,
+                                      dft_counter_record_t* records,
+                                      size_t record_count,
+                                      rocprofiler_user_data_t user_data,
+                                      void* callback_data);
 
   static void thread_precreate(rocprofiler_runtime_library_t lib,
                                void* tool_data);
@@ -214,13 +284,22 @@ class HIPFunction : public dftracer::GenericFunction {
         roc_finalized != 0) {
       DFTRACER_LOG_DEBUG(
           "HIP Intercept: rocprofiler already finalized; nothing to flush");
-      finalized.store(true, std::memory_order_release);
+      finalized.store(true, std::memory_order_seq_cst);
+      if (counter_mode) {
+        // A record callback can still run while rocprofiler finalizes.
+        wait_for_record_callbacks();
+        report_missing_dispatches();
+      }
       return;
     }
 
     // As in initialize(): a zero id means tool_init never ran (no GPU touched).
     // Flush before closing the callback, or it drops the run's last kernels and
     // API calls that are still in the buffer. The logger is still alive here.
+    if (counter_mode) {
+      finish_dispatch_counting();
+      return;
+    }
     if (client_buffer.handle != 0) {
       rocprofiler_flush_buffer(client_buffer);
     }
