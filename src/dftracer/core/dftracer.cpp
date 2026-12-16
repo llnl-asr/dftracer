@@ -2,6 +2,7 @@
 // Created by haridev on 10/8/23.
 //
 
+#include <dftracer/core/common/core_lifecycle.h>
 #include <dftracer/core/common/cpp_typedefs.h>
 #include <dftracer/core/common/datastructure.h>
 #include <dftracer/core/common/dftracer_main.h>
@@ -138,6 +139,7 @@ void release_all_live_regions() {
     release_region_nolock(data);
   }
 }
+
 }  // namespace
 
 DFTracer::DFTracer(ConstEventNameType _name, ConstEventNameType _cat,
@@ -330,17 +332,17 @@ DFTracer::~DFTracer() {
 void initialize_main(const char* log_file, const char* data_dirs,
                      int* process_id) {
   DFTRACER_LOG_DEBUG("dftracer.initialize_main");
-  DFTRACER_MAIN_SINGLETON_INIT(ProfilerStage::PROFILER_INIT,
-                               ProfileType::PROFILER_C_APP, log_file, data_dirs,
-                               process_id);
+  dftracer::CoreLifecycle::acquire(ProfilerStage::PROFILER_INIT,
+                                   ProfileType::PROFILER_C_APP, log_file,
+                                   data_dirs, process_id);
 }
 
 void initialize_no_bind(const char* log_file, const char* data_dirs,
                         int* process_id) {
   DFTRACER_LOG_DEBUG("dftracer.initialize_no_bind");
-  DFTRACER_MAIN_SINGLETON_INIT(ProfilerStage::PROFILER_OTHER,
-                               ProfileType::PROFILER_C_APP, log_file, data_dirs,
-                               process_id);
+  dftracer::CoreLifecycle::acquire(ProfilerStage::PROFILER_OTHER,
+                                   ProfileType::PROFILER_C_APP, log_file,
+                                   data_dirs, process_id);
 }
 
 // Registers a C region (see release_all_live_regions).
@@ -625,6 +627,11 @@ extern "C" void mark_used(const char* name) {
 
 void finalize() {
   DFTRACER_LOG_DEBUG("dftracer.cpp.finalize");
+  // Only the last holder stops the core; the others drop their reference.
+  dftracer::CoreLifecycle::finalize();
+}
+
+void dftracer::CoreLifecycle::shutdown() {
   release_all_live_regions();
   auto dftracer = DFTRACER_MAIN_SINGLETON(ProfilerStage::PROFILER_FINI,
                                           ProfileType::PROFILER_C_APP);
@@ -632,4 +639,9 @@ void finalize() {
     dftracer->finalize();
     dftracer::Singleton<dftracer::DFTracerCore>::finalize();
   }
+  mark_stopped();
+}
+
+int dftracer_is_active(void) {
+  return dftracer::CoreLifecycle::running() ? 1 : 0;
 }

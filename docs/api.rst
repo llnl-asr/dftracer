@@ -273,6 +273,31 @@ Finalization call to clean DFTracer entries (Optional). If users do not call thi
 
     DFTRACER_C_FINI();
 
+Several libraries in one process
+****************************************
+
+Several libraries in one process can each call init and finalize, and they share one running DFTracer.
+Each ``initialize_main``, ``initialize_no_bind`` or Python ``initialize`` call takes a reference, and each ``finalize`` call drops one.
+Only the last ``finalize`` stops tracing and writes the C regions that are still open, so the events of the libraries that still hold DFTracer are kept.
+An init that joins a running DFTracer keeps the log file, data directories and mode of the first init, and prints a warning to stderr if it asked for others.
+DFTracer cannot start again after the last ``finalize``.
+So each library calls init once when it loads and ``finalize`` once when it unloads.
+A library that calls init and ``finalize`` on each call can drop the count to zero between two calls, and then tracing stops for the rest of the process.
+Under ``LD_PRELOAD`` with ``DFTRACER_INIT=PRELOAD``, preload holds a reference too, so the ``finalize`` of an app or of Python does not stop tracing, and tracing stops when the process ends.
+The C regions still open when the process ends are not written, as before.
+A forked child gets the references of its parent, so it records until it calls ``finalize`` as many times as the parent had references, or until it exits.
+A child started with ``spawn`` or ``exec`` takes its own references.
+``dftracer_is_active()``, or ``is_active()`` in Python, returns 1 while DFTracer records events, so a library can record into a DFTracer that another library started without an init of its own.
+The last ``finalize`` frees the C regions still open, so a library that records without a reference must not run while another thread can call that ``finalize``; otherwise it takes a reference with an init of its own.
+A library must end its regions before it unloads, because a region keeps pointers to its name and category.
+The header defines ``DFTRACER_HAS_SHARED_INIT`` when these rules apply.
+
+.. code-block:: c
+
+    #ifdef DFTRACER_HAS_SHARED_INIT
+    if (dftracer_is_active()) { /* record regions */ }
+    #endif
+
 Function Profiling
 ****************************************
 

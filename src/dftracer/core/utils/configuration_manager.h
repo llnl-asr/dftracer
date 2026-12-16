@@ -121,6 +121,8 @@ class ConfigurationManager {
   // argument keeps the configured value. The path loses a .pfw, .pfw.gz or
   // other extension, so the suffix and extension are added in make_log_file.
   void set_log_file(const char* path);
+  // The log file prefix that set_log_file keeps for this path.
+  static std::string log_file_stem(const char* path);
   // "all" selects tracing of all files. Any other value replaces data_dirs.
   void set_data_dirs(const char* dirs);
   // Falls back to the defaults for a log file or data dirs that are still

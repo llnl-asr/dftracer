@@ -3,6 +3,7 @@
 //
 #include <cpp-logger/logger.h>
 #include <dftracer/core/brahma/posix.h>
+#include <dftracer/core/common/core_lifecycle.h>
 #include <dftracer/core/common/dftracer_main.h>
 
 #include <vector>
@@ -827,7 +828,7 @@ void brahma::POSIXDFTracer::exit(int status) {
   // Finalizing in a vfork child would stop tracing in the parent.
   if (in_vfork_child()) __real_exit(status);
   DFTRACER_LOG_INFO("Calling finalize from exit");
-  dft_finalize(true);
+  dftracer::CoreLifecycle::finalize_at_exit();
   __real_exit(status);
 }
 
@@ -836,7 +837,7 @@ void brahma::POSIXDFTracer::_exit(int status) {
   // Finalizing in a vfork child would stop tracing in the parent.
   if (in_vfork_child()) __real__exit(status);
   DFTRACER_LOG_INFO("Calling finalize from _exit");
-  dft_finalize(true);
+  dftracer::CoreLifecycle::finalize_forced();
   __real__exit(status);
 }
 

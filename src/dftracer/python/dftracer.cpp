@@ -1,5 +1,6 @@
 
 #include <dftracer/core/common/constants.h>
+#include <dftracer/core/common/core_lifecycle.h>
 #include <dftracer/core/common/cpp_typedefs.h>
 #include <dftracer/core/common/dftracer_main.h>
 #include <dftracer/core/df_logger.h>
@@ -59,4 +60,6 @@ PYBIND11_MODULE(dftracer, m) {
         "folded into the trace's end event 'used' object",
         py::arg("name"));
   m.def("finalize", &dftracer::finalize, "finalize dftracer");
+  m.def("is_active", &dftracer::is_active,
+        "true while dftracer records events; does not start it");
 }

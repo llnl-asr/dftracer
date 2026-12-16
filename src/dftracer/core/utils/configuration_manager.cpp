@@ -693,6 +693,10 @@ dftracer::ConfigurationManager::ConfigurationManager()
 
 void dftracer::ConfigurationManager::set_log_file(const char* path) {
   if (path == nullptr || path[0] == '\0') return;
+  this->log_file = log_file_stem(path);
+}
+
+std::string dftracer::ConfigurationManager::log_file_stem(const char* path) {
   std::string file = path;
   // Strip the extension from the basename only. Handles compound .pfw[.gz]
   // and skips a parent-dir '.' or a dotfile, which would empty the base.
@@ -711,7 +715,7 @@ void dftracer::ConfigurationManager::set_log_file(const char* path) {
     if (dot != std::string::npos && dot != 0) strip = dot;
   }
   if (strip != std::string::npos) file = file.substr(0, base_start + strip);
-  this->log_file = file;
+  return file;
 }
 
 void dftracer::ConfigurationManager::set_data_dirs(const char* dirs) {
