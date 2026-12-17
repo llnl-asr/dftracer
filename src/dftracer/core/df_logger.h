@@ -619,13 +619,21 @@ class DFTLogger {
                      dftracer::EventDraft* args) {
     dftracer::TracerScope scope;
     if (too_short(type, duration)) return;
-    if (!dftracer_tid && args != nullptr) args->set("tid", thread);
-    log_draft(dftracer_tid ? thread : 0, event_name, category, type, start_time,
-              duration, args);
+    log_draft_on(thread, event_name, category, type, start_time, duration,
+                 args);
   }
 
-  // The tid that log() would give an event of this thread.
-  inline ThreadID event_tid() const { return dftracer_tid ? df_gettid() : 0; }
+  // log_on without the DFTRACER_MIN_DURATION_NS filter. True when the buffer
+  // took the event.
+  inline bool log_draft_on(ThreadID thread, std::string_view event_name,
+                           std::string_view category, TraceEventType type,
+                           TimeResolution start_time, TimeResolution duration,
+                           dftracer::EventDraft* args) {
+    dftracer::TracerScope scope;
+    if (!dftracer_tid && args != nullptr) args->set("tid", thread);
+    return log_draft(dftracer_tid ? thread : 0, event_name, category, type,
+                     start_time, duration, args);
+  }
 
   // True when the buffer took the event.
   inline bool log_draft(ThreadID tid, std::string_view event_name,
@@ -673,21 +681,28 @@ class DFTLogger {
     return hash_and_store(static_cast<const char*>(filename), name);
   }
 
-  inline HashType hash_and_store_str(char file[PATH_MAX],
+  inline HashType hash_and_store_str(char* file, size_t len,
                                      ConstEventNameType name) {
-    HashType hash = has_hash(file);
+    const std::string_view key(file, len);
+    HashType hash = has_hash(key);
     if (hash == NO_HASH_DEFAULT) {
       hash = get_hash(file);
-      insert_hash(file, hash, strcmp(name, METADATA_NAME_FILE_HASH) == 0);
+      insert_hash(key, hash, strcmp(name, METADATA_NAME_FILE_HASH) == 0);
       ThreadID tid = 0;
       if (dftracer_tid) {
         tid = df_gettid();
       }
-      this->buffer_manager->log_metadata_event(
-          file, hash, name, TraceEventType::TRACE_TYPE_DFTRACER,
-          this->process_id, tid, true);
+      if (this->buffer_manager != nullptr) {
+        this->buffer_manager->log_metadata_event(
+            file, hash, name, TraceEventType::TRACE_TYPE_DFTRACER,
+            this->process_id, tid, true);
+      }
     }
     return hash;
+  }
+
+  inline HashType hash_and_store_str(char* file, ConstEventNameType name) {
+    return hash_and_store_str(file, std::strlen(file), name);
   }
 
   // A metadata record whose args are the given fields, written from them
@@ -704,21 +719,22 @@ class DFTLogger {
   }
 
   // The common case, a string hashed already, is one lookup on the caller's
-  // string: no copy, no allocation. Only a new one is copied, bounded to
-  // PATH_MAX as it is keyed.
+  // string: no copy, no allocation. Only a new one is copied, on the stack
+  // up to PATH_MAX and on the heap past it.
   inline HashType hash_and_store(const char* filename,
                                  ConstEventNameType name) {
     if (filename == NULL) return NO_HASH_DEFAULT;
-    const size_t len = strnlen(filename, PATH_MAX);
+    const size_t len = std::strlen(filename);
+    HashType hash = has_hash(std::string_view(filename, len));
+    if (hash != NO_HASH_DEFAULT) return hash;
     if (len < PATH_MAX) {
-      HashType hash = has_hash(std::string_view(filename, len));
-      if (hash != NO_HASH_DEFAULT) return hash;
+      char file[PATH_MAX];
+      std::memcpy(file, filename, len);
+      file[len] = '\0';
+      return hash_and_store_str(file, len, name);
     }
-    char file[PATH_MAX];
-    const size_t n = len < PATH_MAX ? len : PATH_MAX - 1;
-    std::memcpy(file, filename, n);
-    file[n] = '\0';
-    return hash_and_store_str(file, name);
+    std::string heap(filename, len);
+    return hash_and_store_str(heap.data(), len, name);
   }
 
   // Folds the effective ConfigurationManager settings, which instrumentation
@@ -853,6 +869,11 @@ class DFTLogger {
                       writer.records(), found, files.size());
   }
 
+  static constexpr int clamp_event_count(uint64_t count) {
+    return count > static_cast<uint64_t>(INT_MAX) ? INT_MAX
+                                                  : static_cast<int>(count);
+  }
+
   inline void finalize() {
     DFTRACER_LOG_DEBUG("DFTLogger.finalize");
     if (this->buffer_manager != nullptr) {
@@ -868,7 +889,7 @@ class DFTLogger {
           current_index, "end", "dftracer", TraceEventType::TRACE_TYPE_DFTRACER,
           this->get_time(), 0, draft.get(), this->process_id, tid);
       this->exit_event();
-      this->buffer_manager->finalize(static_cast<int>(num_events()),
+      this->buffer_manager->finalize(clamp_event_count(num_events()),
                                      this->process_id);
       // After the last compress and write, so they are in the totals.
       DFTRACER_PROFILE_REPORT(config->pc_mode ? "pc" : "local");

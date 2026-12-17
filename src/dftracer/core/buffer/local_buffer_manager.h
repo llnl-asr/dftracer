@@ -115,7 +115,9 @@ class LocalBufferManager : public BufferManager {
    *
    * A record is [u16 size | u8 RecordKind | payload]: a JSON line, or an
    * event (compact_event.h, or as the ring encodes it), which the writer turns
-   * into its line or folds into `aggregator`. Full blocks wait in `pending`
+   * into its line or folds into `aggregator`. A line longer than a record
+   * stays on the heap, and its LONG_LINE record holds the std::string*, which
+   * the reader of the block owns. Full blocks wait in `pending`
    * and are rendered oldest first under `render_mtx`, since aggregation needs
    * the thread's events in order.
    */
@@ -137,10 +139,13 @@ class LocalBufferManager : public BufferManager {
 
  private:
   void compress_and_write_if_needed(size_t size, bool force = false);
-  // Serializes into thread-local scratch, then appends to the thread's buffer.
+  // Appends the line `serialize(out, overflow)` writes (see JsonLines).
   template <class Serialize>
   bool log_line(Serialize serialize);
-  enum class RecordKind : uint8_t { LINE, EVENT, COMPACT };
+  enum class RecordKind : uint8_t { LINE, EVENT, COMPACT, LONG_LINE };
+  // Deletes the lines of the LONG_LINE records of a block that is not
+  // rendered.
+  static void free_long_lines(const char* data, size_t size);
   // Appends a record whose payload `fill(out, tb)` writes (at most
   // DFTRACER_SERIALIZATION_EVENT_MAX bytes) and returns the size of; 0 drops
   // it. True when the record is in the buffer.
@@ -158,24 +163,26 @@ class LocalBufferManager : public BufferManager {
   bool close_block_locked(ThreadBuffer* tb, char** empty);
   // Renders the oldest pending block of `tb` into JSON lines and writes them.
   void render_and_store(GzipCompression& compressor, ThreadBuffer& tb);
-  // Renders `in` into JSON lines and hands each full block of them to
-  // `flush(char*& data, size_t size)`. Takes `in.data` back to the free list.
+  // Renders `in` into JSON lines and hands each full block of them, and each
+  // long line, to `flush(char*& data, size_t size)`. Takes `in.data` back to
+  // the free list.
   template <class Flush>
   void render_block(ThreadBuffer& tb, compact::Decoder& decoder, Block in,
                     Flush& flush);
-  // Compresses `size` bytes of `block` in place; returns the member's size.
-  static size_t compress_member(GzipCompression& compressor, char* block,
-                                size_t size);
   void store_member(const char* member, size_t size);
   // Writes every thread's open aggregation intervals into the buffer.
   void drain_thread_aggregators(bool all, ProcessID process_id);
-  void compress_and_store(GzipCompression& compressor, char* block,
+  void compress_and_store(GzipCompression& compressor, const char* block,
                           size_t size);
   ThreadBuffer* thread_buffer();
   // Hands every thread's lines to the writer.
   void collect_thread_buffers();
   // Drops what the thread buffers and the queue hold and starts a new epoch.
-  void discard_thread_buffers();
+  struct Discarded {
+    size_t bytes = 0;         // of event lines
+    uint64_t aggregated = 0;  // events folded in and not yet written
+  };
+  Discarded discard_thread_buffers();
   char* take_block();
   void give_block(char* block);
   // Counts a block as in flight, before it leaves the lock that guards it, so

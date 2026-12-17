@@ -18,6 +18,9 @@ namespace dftracer {
  * - "memory": Memory metrics collection
  * - "io": Disk I/O metrics collection
  * - "network": Network metrics collection
+ * - "omnistat": Omnistat exporter metrics
+ * - "variorum": Node power through Variorum
+ * - "thermal": AMD GPU temperature from hwmon sysfs
  */
 class TelemetryCollectorFactory {
  public:

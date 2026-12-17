@@ -112,7 +112,7 @@ class Encoder {
   }
   /** bound() of a draft whose size() is `args_size`, with `count` entries. */
   static size_t bound(std::string_view name, std::string_view category,
-                      size_t args_size, uint16_t count) {
+                      size_t args_size, size_t count) {
     return compact_bound(name.size(), category.size(), args_size, count);
   }
 
@@ -177,7 +177,9 @@ class Encoder {
     uint32_t id;
     p = string(p, name.data(), ipc::short_len(name), id, 0);
     p = string(p, category.data(), ipc::short_len(category), id, 1);
-    const uint16_t count = args != nullptr ? args->count() : 0;
+    // bound() keeps a draft past the u16 fields out of this form.
+    const uint16_t count =
+        args != nullptr ? static_cast<uint16_t>(args->count()) : 0;
     p = put_varint(p, count);
     const EventDraft::Entry* es = args != nullptr ? args->entries() : nullptr;
     for (uint16_t i = 0; i < count; ++i) {
@@ -275,7 +277,7 @@ class Encoder {
     s.used = ++tick_;
     s.site = args.site();
     s.sig = args.sig();
-    s.count = args.count();
+    s.count = static_cast<uint16_t>(args.count());
     const EventDraft::Entry* es = args.entries();
     s.strings = 0;
     s.doubles = 0;

@@ -67,7 +67,17 @@ class Aggregator {
     virtual char* row() = 0;
     /** The line written into row() is `size` bytes. */
     virtual void wrote(size_t size) = 0;
+    /** Where a row too long for row() goes whole; wrote(0) follows it. */
+    virtual std::string* overflow() = 0;
   };
+  /** Events folded in and not yet written by drain(). */
+  uint64_t pending() const {
+    uint64_t events = 0;
+    for (const auto& [start, interval] : intervals_)
+      for (const Bucket& b : interval.buckets) events += b.count;
+    return events;
+  }
+
   /** Write and drop the complete intervals, or every one with `all`. */
   void drain(bool all, ProcessID process_id, HashType hostname_hash,
              RowSink& sink);
@@ -110,7 +120,7 @@ class Aggregator {
                    Number v);
   void write_row(char* out, size_t& size, const Interval& interval,
                  const Bucket& bucket, TimeResolution ts, ProcessID process_id,
-                 HashType hostname_hash) const;
+                 HashType hostname_hash, std::string* overflow) const;
 
   std::shared_ptr<ConfigurationManager> config_;
   Rules inclusion_rules_, exclusion_rules_;

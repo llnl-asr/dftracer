@@ -38,7 +38,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--exclude-regex",
         default=None,
-        help="Regex of test names to skip (applied after --tests selection)",
+        help="Regex of test names to skip (applied after --tests selection); "
+        "fixture setups that a selected test requires still run, as in ctest",
     )
     parser.add_argument(
         "--suppression",
@@ -109,6 +110,45 @@ def test_will_fail(test_obj: dict) -> bool:
     return False
 
 
+def fixture_names(test_obj: dict, prop_name: str) -> set[str]:
+    names: set[str] = set()
+    for prop in test_obj.get("properties", []):
+        if prop.get("name") != prop_name:
+            continue
+        value = prop.get("value")
+        if isinstance(value, str):
+            value = value.split(";")
+        if isinstance(value, list):
+            names.update(x for x in value if isinstance(x, str) and x)
+    return names
+
+
+def setup_before_users(tests: list[dict], all_tests: list[dict]) -> list[dict]:
+    """Run each fixture setup test before the first test that needs it, as ctest does.
+
+    A setup test that a filter left out comes back from all_tests, as with ctest -R and -E.
+    """
+    setups: dict[str, list[dict]] = {}
+    for test in all_tests:
+        for fixture in fixture_names(test, "FIXTURES_SETUP"):
+            setups.setdefault(fixture, []).append(test)
+    placed: set[str] = set()
+    ordered: list[dict] = []
+
+    def place(test: dict) -> None:
+        if test["name"] in placed:
+            return
+        placed.add(test["name"])  # before the recursion, so a fixture cycle ends
+        for fixture in sorted(fixture_names(test, "FIXTURES_REQUIRED")):
+            for setup in setups.get(fixture, []):
+                place(setup)
+        ordered.append(test)
+
+    for test in tests:
+        place(test)
+    return ordered
+
+
 def selected_tests(all_tests: list[dict], names: list[str] | None, exclude_regex: str | None) -> list[dict]:
     tests_by_name = {t.get("name"): t for t in all_tests if t.get("name")}
 
@@ -124,7 +164,7 @@ def selected_tests(all_tests: list[dict], names: list[str] | None, exclude_regex
         rx = re.compile(exclude_regex)
         chosen = [t for t in chosen if not rx.search(t["name"])]
 
-    return chosen
+    return setup_before_users(chosen, [t for t in all_tests if t.get("name")])
 
 
 def summarize_log(log_file: Path) -> tuple[str, str]:

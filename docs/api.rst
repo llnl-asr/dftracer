@@ -113,6 +113,9 @@ Any other value turns it off, where a default of 1 applies.
    DFTRACER_VARIORUM_LIBRARY        STRING  The ``libvariorum.so`` that ``dftracer_service`` loads for power records. Unset, it loads
                                             the one ``dftracer-compose`` built in ``<libdir>/dftracer/variorum``, else the first
                                             ``libvariorum.so`` the loader finds. See :doc:`composable_install` (default unset).
+   DFTRACER_DISABLE_GPU_TEMPERATURE INT     Stop ``dftracer_service`` from writing the GPU "temperature" counter that it reads from
+                                            the amdgpu hwmon sysfs files. Same as ``features.gpu_temperature.enable: false`` in the
+                                            YAML. See :doc:`trace_format` (default 0).
    DFTRACER_BUILD_VARIORUM          STRING  When ``dftracer-compose`` builds Variorum for ``dftracer_service``: ``auto``, ``always``
                                             or ``never``. Read by ``dftracer-compose``, not by a traced program. See
                                             :doc:`composable_install` (default ``auto``).
@@ -251,8 +254,7 @@ Additionally, if users pass NULL to process_id, then getpid() function would be 
     DFTRACER_C_INIT(log_file, data_dirs, process_id);
 
 ``DFTRACER_C_INIT_NO_BIND`` takes the same arguments but intercepts no I/O library, so only the regions and functions the program marks are traced.
-A trace with fewer than 5 events is deleted at finalization, so that short helper processes leave no files.
-A program that only marks one or two regions therefore writes no trace.
+Only an empty trace file (0 bytes) is deleted at finalization.
 A forked child does not write the C API regions that its parent had open at the fork, also when it ends them, because the parent writes them.
 The child may call ``finalize_region`` or ``finalize_region_at`` on such a ``DFTracerData`` handle but must not call any ``update_metadata_*`` function on it, because another thread of the parent may have been updating it at the fork.
 A C++ ``DFTracer`` object that is still in scope in the child is written by both processes, so no thread of the parent may update it during the fork.
@@ -347,6 +349,7 @@ It returns 0 when tracing is off.
 ``initialize_typed_region_at`` opens a region of an event type (``C_APP`` when the type is ``NULL``) at a given start time.
 ``finalize_region_at`` ends it at a given end time and writes it.
 Set tags with the ``update_metadata_*`` calls between the two.
+``update_metadata_string`` keeps the string by pointer until the region ends, so give a buffer that you reuse to ``update_metadata_string_copy``, which stores a copy.
 
 .. code-block:: c
 

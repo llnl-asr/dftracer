@@ -2,6 +2,7 @@
 #define DFTRACER_SERVICE_PIPELINE_NODE_TRACE_FILE_H
 
 #include <dftracer/core/buffer/chunk_sink.h>
+#include <dftracer/core/common/logging.h>
 #include <dftracer/core/compression/gzip_compression.h>
 #include <fcntl.h>
 #include <isa-l/igzip_lib.h>
@@ -62,38 +63,58 @@ class NodeTraceFile {
     return write_at(fd, data, len, offset);
   }
 
-  /**
-   * Append the complete gzip members at the start of `file` (a producer's
-   * spill file), as one unit. A member cut short (its producer died while
-   * writing it) and anything after it are left out. Returns the bytes added.
-   */
-  uint64_t append_members(const std::string& file) {
-    int in = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
-    if (in < 0) return 0;
+  /** Copy complete members from a locked spill. Keep partial files for
+   * recovery. */
+  bool append_members(int in, uint64_t& copied) {
     struct stat st;
-    std::vector<char> data;
-    if (fstat(in, &st) == 0) data.resize(static_cast<size_t>(st.st_size));
-    size_t got = 0;
-    while (got < data.size()) {
-      const ssize_t n = ::read(in, data.data() + got, data.size() - got);
-      if (n <= 0) break;
-      got += static_cast<size_t>(n);
-    }
-    ::close(in);
-    const size_t complete = complete_members(data.data(), got);
-    if (complete == 0) return 0;
+    if (::fstat(in, &st) != 0 || st.st_size <= 0 || !S_ISREG(st.st_mode))
+      return false;
+    const size_t size = static_cast<size_t>(st.st_size);
+    std::vector<char> buf(std::min<size_t>(size, 4u << 20));
+    auto read_at = [&](size_t pos, size_t limit) {
+      ssize_t n;
+      do {
+        n = ::pread(in, buf.data(), std::min(buf.size(), limit - pos), pos);
+      } while (n < 0 && errno == EINTR);
+      return n > 0 ? static_cast<size_t>(n) : 0;
+    };
+    const size_t complete =
+        scan_members(size, [&](size_t pos, const char*& data) {
+          data = buf.data();
+          return read_at(pos, size);
+        });
     int fd;
     off_t offset;
-    if (!reserve(complete, fd, offset)) return 0;
-    return write_at(fd, data.data(), complete, offset) ? complete : 0;
+    if (!complete || !reserve(complete, fd, offset)) return false;
+    for (size_t pos = 0; pos < complete;) {
+      size_t n = read_at(pos, complete);
+      if (!n || !write_at(fd, buf.data(), n, offset + pos)) {
+        // Spill replay runs alone at stop. Leave no partial member ahead
+        // of the next spill, even if this read or write failed mid-copy.
+        if (::ftruncate(fd, offset) != 0) {
+          DFTRACER_LOG_LOSS("cannot remove partial spill from %s",
+                            path_.c_str());
+        }
+        size_ -= complete;
+        total_.fetch_sub(complete, std::memory_order_relaxed);
+        return false;
+      }
+      pos += n;
+    }
+    if (!sync_file(fd)) return false;
+    copied += complete;
+    return complete == size;
   }
 
   /** After the last write: make it durable and close. */
   void close() {
     std::lock_guard<std::mutex> lock(mtx_);
     for (int fd : fds_) {
-      ::fsync(fd);
-      ::close(fd);
+      sync_file(fd);
+      if (::close(fd) != 0) {
+        std::fprintf(stderr, "[DFTRACER] close %s failed: %s\n", path_.c_str(),
+                     std::strerror(errno));
+      }
     }
     fds_.clear();
     fd_ = -1;
@@ -103,40 +124,60 @@ class NodeTraceFile {
 
   /** Length of the leading run of complete, valid gzip members in data. */
   static size_t complete_members(const char* data, size_t len) {
-    // Each member is decoded through a small buffer that is thrown away: only
-    // whether it ends, with a matching CRC and length, is wanted.
+    return scan_members(len, [&](size_t pos, const char*& next) {
+      next = data + pos;
+      return std::min<size_t>(len - pos, UINT32_MAX);
+    });
+  }
+
+ private:
+  bool sync_file(int fd) {
+    while (::fsync(fd) != 0) {
+      if (errno == EINTR) continue;
+      std::fprintf(stderr, "[DFTRACER] sync %s failed: %s\n", path_.c_str(),
+                   std::strerror(errno));
+      return false;
+    }
+    return true;
+  }
+
+  template <class Read>
+  static size_t scan_members(size_t len, Read read) {
     auto state = std::make_unique<inflate_state>();
     std::vector<uint8_t> out(1u << 20);
-    size_t done = 0;
+    size_t done = 0, pos = 0;
+    uint8_t* next = nullptr;
+    uint32_t left = 0;
     while (done < len) {
       isal_inflate_init(state.get());
       state->crc_flag = ISAL_GZIP;
-      state->next_in =
-          reinterpret_cast<uint8_t*>(const_cast<char*>(data + done));
-      state->avail_in =
-          static_cast<uint32_t>(std::min<size_t>(len - done, UINT32_MAX));
-      bool ok = true;
+      state->next_in = next;
+      state->avail_in = left;
       while (state->block_state != ISAL_BLOCK_FINISH) {
+        if (state->avail_in == 0 && pos < len) {
+          const char* data;
+          size_t n = read(pos, data);
+          if (!n) return done;
+          state->next_in = reinterpret_cast<uint8_t*>(const_cast<char*>(data));
+          state->avail_in = static_cast<uint32_t>(n);
+          pos += n;
+        }
         state->next_out = out.data();
         state->avail_out = static_cast<uint32_t>(out.size());
-        const uint32_t avail_before = state->avail_in;
+        const uint32_t before = state->avail_in;
         if (isal_inflate(state.get()) != ISAL_DECOMP_OK ||
-            (state->avail_in == avail_before &&
-             state->avail_out == out.size())) {
-          ok = false;
-          break;
-        }
+            (before == state->avail_in && state->avail_out == out.size() &&
+             state->block_state != ISAL_BLOCK_FINISH))
+          return done;
       }
-      if (!ok) break;
-      const size_t used = static_cast<size_t>(
-          reinterpret_cast<const char*>(state->next_in) - (data + done));
-      if (used == 0) break;
-      done += used;
+      next = state->next_in;
+      left = state->avail_in;
+      if (pos - left <= done) break;
+      done = pos - left;
     }
     return done;
   }
 
- private:
   bool open_file(const std::string& path) {
     const int fd =
         ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
@@ -156,10 +197,15 @@ class NodeTraceFile {
 
   bool reserve(size_t len, int& fd, off_t& offset) {
     std::lock_guard<std::mutex> lock(mtx_);
-    if (fd_ < 0) return false;
-    if (rollover_ != 0 && size_ != 0 && size_ + len > rollover_ &&
-        !open_file(base_ + "-" + std::to_string(paths_.size()) + ".pfw.gz"))
+    if (fd_ < 0) {
+      DFTRACER_LOG_LOSS("closed node trace: cannot write %zu bytes", len);
       return false;
+    }
+    if (rollover_ != 0 && size_ != 0 && size_ + len > rollover_ &&
+        !open_file(base_ + "-" + std::to_string(paths_.size()) + ".pfw.gz")) {
+      DFTRACER_LOG_WARN("rollover failed, keeping %zu bytes in current trace",
+                        len);
+    }
     fd = fd_;
     offset = static_cast<off_t>(size_);
     size_ += len;
@@ -170,10 +216,13 @@ class NodeTraceFile {
   bool write_at(int fd, const char* data, size_t len, off_t offset) {
     while (len > 0) {
       const ssize_t n = ::pwrite(fd, data, len, offset);
-      if (n < 0) {
-        if (errno == EINTR) continue;
-        std::fprintf(stderr, "[DFTRACER] write to node trace %s failed: %s\n",
-                     path_.c_str(), std::strerror(errno));
+      if (n <= 0) {
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0) errno = EIO;
+        std::fprintf(
+            stderr,
+            "[DFTRACER] write to node trace %s failed (%zu bytes left): %s\n",
+            path_.c_str(), len, std::strerror(errno));
         return false;
       }
       data += n;
@@ -225,10 +274,15 @@ class ChunkWriter : public ChunkSink {
   /** Compress and write the first `len` bytes of `chunk` (== data()). */
   void flush(char* chunk, size_t len) override {
     json_bytes_ += len;
-    const size_t out = gzip_.compress(chunk, len);
-    if (out > 0 && file_.write(chunk, out)) {
-      file_bytes_ += out;
+    const std::string_view member = gzip_.compress(chunk, len);
+    if (!member.empty() && file_.write(member.data(), member.size())) {
+      file_bytes_ += member.size();
       ++chunks_;
+    } else {
+      const char* operation = member.empty() ? "compression" : "write";
+      std::fprintf(stderr,
+                   "[DFTRACER] node trace %s failed, lost %zu JSON bytes\n",
+                   operation, len);
     }
     used_ = 0;
     first_ns_ = 0;

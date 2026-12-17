@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "check.h"
+#include "child.h"
 
 #ifndef ROUNDS
 #define ROUNDS 20
@@ -60,18 +61,6 @@ static void child(void) {
   for (;;) pause();
 }
 
-// The child's wait status, or -1 when it did not end in time.
-static int wait_child(pid_t pid) {
-  for (int i = 0; i < CHILD_TIMEOUT_SECONDS * 100; ++i) {
-    int status = 0;
-    if (waitpid(pid, &status, WNOHANG) == pid) return status;
-    usleep(10000);
-  }
-  kill(pid, SIGKILL);
-  waitpid(pid, NULL, 0);
-  return -1;
-}
-
 int main(int argc, char* argv[]) {
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--init-parent") == 0) parent_traces = 1;
@@ -83,7 +72,7 @@ int main(int argc, char* argv[]) {
     pid_t pid = fork();
     DFT_CHECK(pid >= 0);
     if (pid == 0) child();
-    const int status = wait_child(pid);
+    const int status = dft_wait_child(pid, CHILD_TIMEOUT_SECONDS);
     if (status == -1) {
       fprintf(stderr, "round %d of %d: no exit in %d s\n", i + 1, ROUNDS,
               CHILD_TIMEOUT_SECONDS);

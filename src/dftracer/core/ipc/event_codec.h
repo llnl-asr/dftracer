@@ -206,9 +206,8 @@ class JsonWriter {
   void i64(int64_t v) { number(v); }
   void u64(uint64_t v) { number(v); }
   void f64(double v) {
-    char tmp[32];  // ostream's default for double: %g with precision 6.
-    const int n = std::snprintf(tmp, sizeof(tmp), "%g", v);
-    raw(std::string_view(tmp, n > 0 ? static_cast<size_t>(n) : 0));
+    char tmp[line_format::kDoubleChars];
+    raw(std::string_view(tmp, line_format::format_double(tmp, v)));
   }
 
  private:

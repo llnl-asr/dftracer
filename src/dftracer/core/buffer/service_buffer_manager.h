@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -94,10 +95,12 @@ class ServiceBufferManager : public BufferManager {
 
   /**
    * Publish every thread's block, waiting up to `wait_ns` for a thread that
-   * is inside a log call. finalize() uses it: nothing logged before it may
-   * be left in a block only the service's take-over would find.
+   * is inside a log call. finalize() uses it (`final`): nothing logged before
+   * it may be left in a block only the service's take-over would find. The
+   * calling thread's own slot is not waited for, since a signal handler may
+   * run finalize inside a log call.
    */
-  void flush_all(uint64_t wait_ns);
+  void flush_all(uint64_t wait_ns, bool final = false);
 
   // Records pushed and dropped so far, summed over every thread, and the
   // events spilled to the spill file.
@@ -118,7 +121,19 @@ class ServiceBufferManager : public BufferManager {
   static thread_local Slot* tl_slot;
 
   Slot* acquire_slot();
+  // Keep the slot busy across retries and spill so finalize waits for both.
+  struct EventSlot {
+    ServiceBufferManager& manager;
+    Slot* slot;
+    explicit EventSlot(ServiceBufferManager& m)
+        : manager(m), slot(m.acquire_slot()) {}
+    ~EventSlot() {
+      if (slot) manager.release_slot(slot);
+    }
+  };
   Slot* acquire_slot_slow();
+  // Whether the slot's thread is inside a log call.
+  bool inside(Slot* s) const;
   // The slot's own thread enters and leaves it around each use. False if the
   // slot is dead (abandoned across fork()).
   bool enter(Slot* slot);
@@ -137,12 +152,13 @@ class ServiceBufferManager : public BufferManager {
   std::shared_ptr<Slot> create_slot();
   void release_slot(Slot* slot);
   // Copies the first `bytes` of slot->scratch into the ring as one record,
-  // waiting up to wait_ns for room. False if the ring had none in time.
-  bool push(Slot* slot, ShmRecordKind kind, size_t bytes, uint64_t wait_ns);
+  // waiting up to wait_ns for room. Preserves FULL vs TOO_LARGE.
+  ipc::RingProducer::Result push(Slot* slot, ShmRecordKind kind, size_t bytes,
+                                 uint64_t wait_ns);
   // Encode with `encode(ByteWriter&)` and push, on the calling thread's slot.
   // False if the record is not in the ring.
   template <typename Encode>
-  bool emit(ShmRecordKind kind, Encode&& encode);
+  bool emit(Slot* slot, ShmRecordKind kind, Encode&& encode);
   // True while the slot's thread skips the ring after finding it full.
   static bool spilling(Slot* slot);
   // service_alive(), asked once per DFT_SHM_LIVENESS_EVERY events of a
@@ -151,11 +167,11 @@ class ServiceBufferManager : public BufferManager {
   bool alive(Slot* slot, TimeResolution now);
   // A DATA event as one SHM_KIND_COMPACT record, encoded straight into the
   // ring. False, with nothing written, if the ring has no room right away.
-  bool emit_compact(int index, std::string_view event_name,
-                    std::string_view category, TraceEventType type,
-                    TimeResolution start_time, TimeResolution duration,
-                    const dftracer::EventDraft* args, ProcessID process_id,
-                    ThreadID tid, uint8_t flags);
+  bool emit_compact(Slot* slot, size_t bound, int index,
+                    std::string_view event_name, std::string_view category,
+                    TraceEventType type, TimeResolution start_time,
+                    TimeResolution duration, const dftracer::EventDraft* args,
+                    ProcessID process_id, ThreadID tid, uint8_t flags);
   // emit() for a control record (hello, goodbye, app name, rank): no spill
   // file can hold one, so it waits longer, and a loss is counted apart.
   template <typename Encode>
@@ -170,6 +186,8 @@ class ServiceBufferManager : public BufferManager {
   bool service_alive();
   // The spill file's manager, created on first use; nullptr if it cannot be.
   LocalBufferManager* spill_manager();
+  // Finalizes the spill once, whoever calls first. Holds spill_mtx_.
+  void close_spill_locked(int index, ProcessID process_id);
   // Drops every slot inherited across fork(): their blocks belong to the
   // parent, which publishes them itself.
   void abandon_slots();
@@ -201,10 +219,13 @@ class ServiceBufferManager : public BufferManager {
 
   // Spill-over (see the class comment). spill_ready_ is set once spill_ is
   // usable; spill_mtx_ guards creating it.
-  std::mutex spill_mtx_;
+  std::shared_timed_mutex spill_mtx_;
   std::unique_ptr<LocalBufferManager> spill_;
   std::atomic<bool> spill_ready_{false};
   bool spill_failed_ = false;
+  // Set by finalize before it waits for spill_mtx_: a spill() that sees it
+  // after its write closes the spill if finalize did not.
+  std::atomic<bool> spill_closing_{false};
   int spill_lock_fd_ = -1;  // flock held while the spill file is written
   std::string spill_file_;
   std::atomic<uint64_t> spilled_{0};

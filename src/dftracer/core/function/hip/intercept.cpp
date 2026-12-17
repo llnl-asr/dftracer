@@ -151,6 +151,9 @@ TimeResolution HIPFunction::transform_timestamp(
 void HIPFunction::tool_code_object_callback(
     rocprofiler_callback_tracing_record_t record,
     rocprofiler_user_data_t* user_data, void* callback_data) {
+  // A crash signal here must not finalize. The flush would wait for a record
+  // callback that needs the kernel lock that this call can hold.
+  dftracer::TracerScope scope;
   DFTRACER_LOG_DEBUG("HIPFunction::tool_code_object_callback");
   auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
   if (record.kind == ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT &&
@@ -158,7 +161,7 @@ void HIPFunction::tool_code_object_callback(
     if (record.phase == ROCPROFILER_CALLBACK_PHASE_UNLOAD &&
         function->client_buffer.handle != 0) {
       auto flush_status = rocprofiler_flush_buffer(function->client_buffer);
-      if (flush_status != ROCPROFILER_STATUS_ERROR_BUFFER_BUSY)
+      if (flush_status != ROCPROFILER_STATUS_SUCCESS)
         DFTRACER_LOG_ERROR(
             "HIPFunction::tool_code_object_callback flush failed status: %d",
             flush_status);
@@ -185,12 +188,55 @@ void HIPFunction::tool_code_object_callback(
   (void)callback_data;
 }
 
+// Counted before the finalized check, so finalize either sees this call in
+// flight or this call sees finalized. Both sides must be seq_cst.
+struct RecordCallScope {
+  explicit RecordCallScope(std::atomic<uint32_t>& count) : count(count) {
+    count.fetch_add(1, std::memory_order_seq_cst);
+  }
+  ~RecordCallScope() { count.fetch_sub(1, std::memory_order_acq_rel); }
+  RecordCallScope(const RecordCallScope&) = delete;
+  RecordCallScope& operator=(const RecordCallScope&) = delete;
+  std::atomic<uint32_t>& count;
+};
+
+static void store_max(std::atomic<uint64_t>& target, uint64_t value) {
+  uint64_t seen = target.load(std::memory_order_relaxed);
+  while (seen < value && !target.compare_exchange_weak(
+                             seen, value, std::memory_order_relaxed)) {
+  }
+}
+
+// The dispatch counts of one batch, added to the totals once at its end.
+struct DispatchTally {
+  DispatchTally(std::atomic<uint64_t>& written,
+                std::atomic<uint64_t>& unwritten, std::atomic<uint64_t>& max_id)
+      : written(written), unwritten(unwritten), max_id(max_id) {}
+  ~DispatchTally() {
+    if (batch_written != 0)
+      written.fetch_add(batch_written, std::memory_order_relaxed);
+    if (batch_unwritten != 0)
+      unwritten.fetch_add(batch_unwritten, std::memory_order_relaxed);
+    if (batch_max_id != 0) store_max(max_id, batch_max_id);
+  }
+  DispatchTally(const DispatchTally&) = delete;
+  DispatchTally& operator=(const DispatchTally&) = delete;
+  std::atomic<uint64_t>& written;
+  std::atomic<uint64_t>& unwritten;
+  std::atomic<uint64_t>& max_id;
+  uint64_t batch_written = 0;
+  uint64_t batch_unwritten = 0;
+  uint64_t batch_max_id = 0;
+};
+
 // Dispatch callback: all registered buffer tracing kinds funnel here.
 void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
                                         rocprofiler_buffer_id_t buffer_id,
                                         rocprofiler_record_header_t** headers,
                                         size_t num_headers, void* user_data,
                                         uint64_t drop_count) {
+  // A crash signal here must not finalize, as the flush waits for this call.
+  dftracer::TracerScope scope;
   DFTRACER_LOG_DEBUG("HIPFunction::tool_tracing_callback");
   auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
 
@@ -220,14 +266,22 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
   // and invisible under gdb because the slowdown closes the window. The dropped
   // -event record (PAGE_MIGRATION_DROPPED_EVENT) in the crashing batch confirms
   // the buffers were under pressure.
-  if (function == nullptr ||
-      function->finalized.load(std::memory_order_acquire))
+  if (function == nullptr) return;
+  RecordCallScope in_flight{function->records_in_flight};
+  // rocprofiler can still flush after finalize, such as from its atexit.
+  if (function->finalized.load(std::memory_order_seq_cst)) {
+    if (num_headers != 0)
+      DFTRACER_LOG_LOSS(
+          "HIP: %lu trace records came after finalize, not written",
+          static_cast<unsigned long>(num_headers));
     return;
+  }
   if (function->logger == nullptr) return;
 
   auto client_name_info = function->client_name_info;
-  assert(user_data != nullptr);
-  assert(drop_count == 0 && "drop count should be zero for lossless policy");
+  (void)user_data;
+  // A running total in the SDK, so keep the largest.
+  store_max(function->sdk_dropped_records, drop_count);
 
   if (num_headers == 0 || headers == nullptr) return;
 
@@ -244,10 +298,23 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
                   std::optional<ThreadID> tid, const std::string& event_name,
                   const std::string& kind_name, rocprofiler_timestamp_t start,
                   rocprofiler_timestamp_t end, EventDraft* metadata) {
-    if (event_name.empty() ||
-        !hip_record_times_ok(
-            start, end, function->trace_start.load(std::memory_order_acquire)))
+    if (event_name.empty()) {
+      function->unwritten_records.fetch_add(1, std::memory_order_relaxed);
       return;
+    }
+    const rocprofiler_timestamp_t not_before =
+        function->trace_start.load(std::memory_order_acquire);
+    if (!hip_record_times_ok(start, end, not_before)) {
+      // The first few say which times were wrong, and finalize gives the total.
+      if (function->bad_time_records.fetch_add(1, std::memory_order_relaxed) <
+          5)
+        DFTRACER_LOG_LOSS(
+            "HIP: %s record not written, start %lu end %lu (trace start %lu)",
+            event_name.c_str(), static_cast<unsigned long>(start),
+            static_cast<unsigned long>(end),
+            static_cast<unsigned long>(not_before));
+      return;
+    }
     if (tid) {
       function->logger->log_on(*tid, event_name, kind_name,
                                TraceEventType::TRACE_TYPE_HIP,
@@ -261,6 +328,9 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
     }
   };
 
+  DispatchTally tally{function->dispatch_records,
+                      function->unreadable_dispatches,
+                      function->max_dispatch_id};
   for (size_t i = 0; i < num_headers; ++i) {
     auto* header = headers[i];
 
@@ -269,14 +339,25 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       // Every buffer tracing record starts with its size and kind. rocprofiler
       // can hand over a record whose kind is not its header's: it holds the
       // bytes of another record, with timestamps weeks before the run.
-      if (header->payload == nullptr) continue;
+      if (header->payload == nullptr) {
+        function->unwritten_records.fetch_add(1, std::memory_order_relaxed);
+        if (header->kind == ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH)
+          ++tally.batch_unwritten;
+        continue;
+      }
       rocprofiler_buffer_tracing_kind_t record_kind{};
       std::memcpy(
           &record_kind,
           static_cast<const char*>(header->payload) +
               offsetof(rocprofiler_buffer_tracing_hip_api_record_t, kind),
           sizeof(record_kind));
-      if (record_kind != header->kind) continue;
+      if (record_kind != header->kind) {
+        function->wrong_kind_records.fetch_add(1, std::memory_order_relaxed);
+        if (header->kind == ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH ||
+            record_kind == ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH)
+          ++tally.batch_unwritten;
+        continue;
+      }
       const char* _name = nullptr;
       auto _kind = static_cast<rocprofiler_buffer_tracing_kind_t>(header->kind);
       rocprofiler_query_buffer_tracing_kind_name(_kind, &_name, nullptr);
@@ -330,6 +411,19 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       auto* record =
           static_cast<rocprofiler_buffer_tracing_kernel_dispatch_record_t*>(
               header->payload);
+
+      // Only a record with sane times counts and can raise the top id, so a
+      // record of garbage bytes cannot make this run look lossy. A record that
+      // a filter such as DFTRACER_MIN_DURATION_NS skips still counts.
+      if (hip_record_times_ok(
+              record->start_timestamp, record->end_timestamp,
+              function->trace_start.load(std::memory_order_acquire))) {
+        ++tally.batch_written;
+        tally.batch_max_id =
+            std::max(tally.batch_max_id, record->dispatch_info.dispatch_id);
+      } else {
+        ++tally.batch_unwritten;
+      }
 
       DraftScope draft(true);
       EventDraft* metadata = draft.get();
@@ -498,6 +592,15 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
           break;
         }
         case ROCPROFILER_PAGE_MIGRATION_DROPPED_EVENT: {
+          function->driver_dropped_events.fetch_add(
+              record->args.dropped_event.dropped_events_count,
+              std::memory_order_relaxed);
+          // Its timestamp can be a placeholder (7). Finalize reports the
+          // count, so such a record is no loss of its own.
+          if (!hip_record_times_ok(
+                  record->timestamp, record->timestamp,
+                  function->trace_start.load(std::memory_order_acquire)))
+            continue;
           metadata->set("dropped_events_count",
                         record->args.dropped_event.dropped_events_count);
           break;
@@ -643,6 +746,13 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("operation", record->operation);
       metadata->set("pid", record->pid);
       metadata->set("dropped_events_count", record->count);
+      function->driver_dropped_events.fetch_add(record->count,
+                                                std::memory_order_relaxed);
+      // As for PAGE_MIGRATION_DROPPED_EVENT, finalize reports the count.
+      if (!hip_record_times_ok(
+              record->timestamp, record->timestamp,
+              function->trace_start.load(std::memory_order_acquire)))
+        continue;
 
       std::string event_name = name_of(record->kind, record->operation);
       emit(std::nullopt, event_name, kind_name, record->timestamp,
@@ -809,6 +919,10 @@ void HIPFunction::dispatch_counting_callback(dft_counting_data_t dispatch_data,
                                              dft_counter_config_t* config,
                                              rocprofiler_user_data_t* user_data,
                                              void* callback_data) {
+  // The SDK calls this on the launching thread, as the kernel is enqueued,
+  // and hands user_data to counter_record_callback. Every SDK client shares
+  // this user_data, so this assumes no other client in the process writes it.
+  if (user_data != nullptr) user_data->value = df_gettid();
   auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
   auto found = function->counter_configs.find(
       dispatch_data.dispatch_info.agent_id.handle);
@@ -818,7 +932,6 @@ void HIPFunction::dispatch_counting_callback(dft_counting_data_t dispatch_data,
   }
   *config = found->second;
   function->counting_dispatches.fetch_add(1, std::memory_order_relaxed);
-  (void)user_data;
   (void)callback_data;
 }
 
@@ -830,17 +943,12 @@ void HIPFunction::counter_record_callback(dft_counting_data_t dispatch_data,
                                           size_t record_count,
                                           rocprofiler_user_data_t user_data,
                                           void* callback_data) {
-  (void)user_data;
+  // A crash signal here must not finalize, as finalize waits for this call.
+  dftracer::TracerScope scope;
   (void)callback_data;
   auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
   if (function == nullptr) return;
-  // Counted before the finalized check, so finalize either sees this call
-  // in flight or this call sees finalized. Both sides must be seq_cst.
-  function->records_in_flight.fetch_add(1, std::memory_order_seq_cst);
-  struct InFlight {
-    std::atomic<uint32_t>& count;
-    ~InFlight() { count.fetch_sub(1, std::memory_order_acq_rel); }
-  } in_flight{function->records_in_flight};
+  RecordCallScope in_flight{function->records_in_flight};
   if (function->finalized.load(std::memory_order_seq_cst)) return;
   if (function->logger == nullptr) return;
 
@@ -903,12 +1011,15 @@ void HIPFunction::counter_record_callback(dft_counting_data_t dispatch_data,
   const TimeResolution start = function->logger->get_time();
   const TimeResolution duration = 0;
 #endif
-  // log_draft, not log: DFTRACER_MIN_DURATION_NS must not drop a launch.
-  dftracer::TracerScope scope;
-  auto& logger = function->logger;
-  if (logger->log_draft(logger->event_tid(), event_name, "GPU_COUNTER",
-                        TraceEventType::TRACE_TYPE_HIP, start, duration,
-                        metadata))
+  // The SDK runs this on its own thread, so the event goes on the launching
+  // thread that dispatch_counting_callback saved. log_draft_on, not log_on:
+  // DFTRACER_MIN_DURATION_NS must not drop a launch.
+  const ThreadID launch_tid = user_data.value != 0
+                                  ? static_cast<ThreadID>(user_data.value)
+                                  : df_gettid();
+  if (function->logger->log_draft_on(launch_tid, event_name, "GPU_COUNTER",
+                                     TraceEventType::TRACE_TYPE_HIP, start,
+                                     duration, metadata))
     function->counted_dispatches.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -938,34 +1049,81 @@ void HIPFunction::wait_for_record_callbacks() {
   const auto deadline = clock::now() + std::chrono::seconds(5);
   while (records_in_flight.load(std::memory_order_seq_cst) != 0) {
     if (clock::now() >= deadline) {
-      dftracer_logging_real_fprintf()(
-          stderr,
-          "[DFTRACER] GPU counters: finalize stops waiting for %u counter "
-          "callbacks\n",
-          static_cast<unsigned>(records_in_flight.load()));
+      DFTRACER_LOG_LOSS("HIP: finalize stops waiting for %u record callbacks",
+                        static_cast<unsigned>(records_in_flight.load()));
       return;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 }
 
+// rocprofiler_flush_buffer waits for a flush that is still running, so it
+// does not answer busy. Any other failure leaves records in the buffer.
+void HIPFunction::flush_client_buffer() {
+  const rocprofiler_status_t status = rocprofiler_flush_buffer(client_buffer);
+  if (status != ROCPROFILER_STATUS_SUCCESS)
+    DFTRACER_LOG_LOSS("HIP: the last buffer flush failed (status %d)",
+                      static_cast<int>(status));
+}
+
 void HIPFunction::report_missing_dispatches() {
   const uint64_t counted = counted_dispatches.load(std::memory_order_relaxed);
   const uint64_t launched = counting_dispatches.load(std::memory_order_relaxed);
   const uint64_t skipped = uncounted_dispatches.load(std::memory_order_relaxed);
-  if (counted < launched) {
-    dftracer_logging_real_fprintf()(
-        stderr,
-        "[DFTRACER] GPU counters: %lu of %lu kernel launches have no counter "
-        "record\n",
+  if (counted < launched)
+    DFTRACER_LOG_LOSS(
+        "GPU counters: %lu of %lu kernel launches have no counter record",
         static_cast<unsigned long>(launched - counted),
         static_cast<unsigned long>(launched));
-  }
-  if (skipped != 0) {
-    dftracer_logging_real_fprintf()(
-        stderr,
-        "[DFTRACER] GPU counters: %lu kernel launches ran on a skipped GPU\n",
-        static_cast<unsigned long>(skipped));
+  if (skipped != 0)
+    DFTRACER_LOG_LOSS("GPU counters: %lu kernel launches ran on a skipped GPU",
+                      static_cast<unsigned long>(skipped));
+}
+
+void HIPFunction::report_skipped_records() {
+  // A forked child holds the parent's counts but gets none of its records.
+  if (owner_pid.load(std::memory_order_relaxed) != getpid()) return;
+  const uint64_t unwritten = unwritten_records.load(std::memory_order_relaxed);
+  if (unwritten != 0)
+    DFTRACER_LOG_LOSS("HIP: %lu trace records had no payload or no name",
+                      static_cast<unsigned long>(unwritten));
+  const uint64_t dropped = sdk_dropped_records.load(std::memory_order_relaxed);
+  const uint64_t wrong = wrong_kind_records.load(std::memory_order_relaxed);
+  const uint64_t bad = bad_time_records.load(std::memory_order_relaxed);
+  if (dropped != 0)
+    DFTRACER_LOG_LOSS("HIP: rocprofiler dropped %lu trace records",
+                      static_cast<unsigned long>(dropped));
+  if (wrong != 0)
+    DFTRACER_LOG_LOSS("HIP: %lu trace records held another kind, not written",
+                      static_cast<unsigned long>(wrong));
+  if (bad != 0)
+    DFTRACER_LOG_LOSS("HIP: %lu trace records had bad times, not written",
+                      static_cast<unsigned long>(bad));
+  const uint64_t driver = driver_dropped_events.load(std::memory_order_relaxed);
+  if (driver != 0)
+    DFTRACER_LOG_LOSS("HIP: the GPU driver dropped %lu KFD events",
+                      static_cast<unsigned long>(driver));
+  // Each written dispatch fills one id up to the highest written id. An
+  // unwritten record, already counted above, can fill at most one more, so
+  // the rest of the gaps were never sent. A loss after that id is not seen.
+  const uint64_t written = dispatch_records.load(std::memory_order_relaxed);
+  const uint64_t max_id = max_dispatch_id.load(std::memory_order_relaxed);
+  if (max_id > written) {
+    const uint64_t gaps = max_id - written;
+    const uint64_t unread =
+        unreadable_dispatches.load(std::memory_order_relaxed);
+    if (unread == 0)
+      DFTRACER_LOG_LOSS(
+          "HIP: rocprofiler did not send %lu of kernel dispatch ids 1 to %lu "
+          "before finalize",
+          static_cast<unsigned long>(gaps), static_cast<unsigned long>(max_id));
+    else
+      DFTRACER_LOG_LOSS(
+          "HIP: %lu of kernel dispatch ids 1 to %lu came with no usable record "
+          "(at most %lu are in the counts above, rocprofiler did not send the "
+          "rest before finalize)",
+          static_cast<unsigned long>(gaps), static_cast<unsigned long>(max_id),
+          static_cast<unsigned long>(std::min(gaps, unread)));
   }
 }
 
@@ -987,6 +1145,7 @@ int HIPFunction::tool_init(rocprofiler_client_finalize_t fini_func,
     return 0;
   }
   auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
+  function->owner_pid.store(getpid(), std::memory_order_relaxed);
   // Before the context exists, as initialize() may start it from now on.
   rocprofiler_timestamp_t now = 0;
   rocprofiler_get_timestamp(&now);
@@ -1114,13 +1273,21 @@ int HIPFunction::tool_init(rocprofiler_client_finalize_t fini_func,
 }
 
 void HIPFunction::tool_fini(void* tool_data) {
+  // A crash signal here must not finalize, as this call holds sdk_mutex.
+  dftracer::TracerScope scope;
   DFTRACER_LOG_DEBUG("HIP Intercept class finalized");
   // rocprofiler's own shutdown does not flush client buffers, and once it has
   // run finalize() cannot, so the records still buffered would be lost.
+  // tool_fini flushes also after finalize, as a dispatch still running then
+  // can finish later, and the callback reports such records.
   auto function = dftracer::Singleton<dftracer::HIPFunction>::get_instance();
-  if (function != nullptr && function->client_buffer.handle != 0 &&
-      !function->finalized.load(std::memory_order_acquire))
-    rocprofiler_flush_buffer(function->client_buffer);
+  // A forked child can inherit sdk_mutex locked, so it stops before the lock.
+  if (function == nullptr ||
+      function->owner_pid.load(std::memory_order_relaxed) != getpid())
+    return;
+  std::lock_guard<std::timed_mutex> sdk_lock(function->sdk_mutex);
+  if (function->client_buffer.handle != 0) function->flush_client_buffer();
+  function->sdk_closed = true;
 }
 
 }  // namespace dftracer

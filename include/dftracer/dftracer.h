@@ -152,6 +152,9 @@ class DFTracer {
   // The string is kept by pointer and must outlive the region.
   void update(const char* key, const char* value,
               MetadataType type = MetadataType::MT_KEY);
+  // A copy of the string, so the caller may reuse it at once; NULL is "".
+  void update_copy(const char* key, const char* value,
+                   MetadataType type = MetadataType::MT_KEY);
 
   // Any other number: 64-bit integers, unsigned values, doubles; bool is
   // written as 0 or 1.
@@ -304,23 +307,35 @@ void finalize_region_cleanup(struct DFTracerData** data);
 // The update_metadata_* calls below. In a forked child, do not call them on a
 // region the parent had open at the fork.
 void update_metadata_int(struct DFTracerData* data, const char* key, int value);
+// Keeps `value` by pointer, so the string must outlive the region. For a
+// buffer that is reused before the region ends, use
+// update_metadata_string_copy.
 void update_metadata_string(struct DFTracerData* data, const char* key,
                             const char* value);
+// Copies `value` (NULL is ""), so the caller may reuse the buffer at once.
+void update_metadata_string_copy(struct DFTracerData* data, const char* key,
+                                 const char* value);
 
 void update_metadata_int_type(struct DFTracerData* data, const char* key,
                               int value, int type);
 void update_metadata_string_type(struct DFTracerData* data, const char* key,
                                  const char* value, int type);
+void update_metadata_string_copy_type(struct DFTracerData* data,
+                                      const char* key, const char* value,
+                                      int type);
 
 void update_metadata_int64(struct DFTracerData* data, const char* key,
                            int64_t value);
 void update_metadata_uint64(struct DFTracerData* data, const char* key,
                             uint64_t value);
+// Written with 6 significant digits (%g), so give counts and times to the
+// int64 or uint64 call.
 void update_metadata_double(struct DFTracerData* data, const char* key,
                             double value);
 
 // Add a value to the list args.<key>, or to args.<key>.<sub> when `sub` is
-// not NULL (see DFTracer::append).
+// not NULL (see DFTracer::append). A string value and `sub` are kept by
+// pointer, so they must outlive the region.
 void update_metadata_append_string(struct DFTracerData* data, const char* key,
                                    const char* sub, const char* value);
 void update_metadata_append_int(struct DFTracerData* data, const char* key,
@@ -392,6 +407,12 @@ void update_metadata_append_id(struct DFTracerData* data, const char* key,
 #define DFTRACER_C_REGION_UPDATE_STR(name, key, val) \
   update_metadata_string(data_##name, key, val);
 
+#define DFTRACER_C_FUNCTION_UPDATE_STR_COPY(key, val) \
+  update_metadata_string_copy(data_fn, key, val);
+
+#define DFTRACER_C_REGION_UPDATE_STR_COPY(name, key, val) \
+  update_metadata_string_copy(data_##name, key, val);
+
 #define DFTRACER_C_FUNCTION_UPDATE_INT_TYPE(key, val, type) \
   update_metadata_int_type(data_fn, key, val, type);
 
@@ -403,6 +424,12 @@ void update_metadata_append_id(struct DFTracerData* data, const char* key,
 
 #define DFTRACER_C_REGION_UPDATE_STR_TYPE(name, key, val, type) \
   update_metadata_string_type(data_##name, key, val, type);
+
+#define DFTRACER_C_FUNCTION_UPDATE_STR_COPY_TYPE(key, val, type) \
+  update_metadata_string_copy_type(data_fn, key, val, type);
+
+#define DFTRACER_C_REGION_UPDATE_STR_COPY_TYPE(name, key, val, type) \
+  update_metadata_string_copy_type(data_##name, key, val, type);
 
 #define DFTRACER_C_FUNCTION_UPDATE_INT64(key, val) \
   update_metadata_int64(data_fn, key, val);

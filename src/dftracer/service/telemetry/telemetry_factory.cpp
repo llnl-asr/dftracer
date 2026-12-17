@@ -1,6 +1,7 @@
 #include <dftracer/core/common/singleton.h>
 #include <dftracer/core/utils/configuration_manager.h>
 #include <dftracer/service/telemetry/cpu_collector.h>
+#include <dftracer/service/telemetry/gpu_thermal_collector.h>
 #include <dftracer/service/telemetry/io_collector.h>
 #include <dftracer/service/telemetry/memory_collector.h>
 #include <dftracer/service/telemetry/network_collector.h>
@@ -27,6 +28,8 @@ std::unique_ptr<TelemetryCollector> TelemetryCollectorFactory::create(
     return std::make_unique<OmnistatTelemetryCollector>();
   } else if (type == "variorum") {
     return std::make_unique<VariorumTelemetryCollector>();
+  } else if (type == "thermal") {
+    return std::make_unique<GpuThermalTelemetryCollector>();
   } else {
     throw std::invalid_argument("Unknown telemetry collector type: " + type);
   }
@@ -41,11 +44,12 @@ TelemetryCollectorFactory::create_all() {
   collectors.push_back(std::make_unique<NetworkTelemetryCollector>());
   collectors.push_back(std::make_unique<OmnistatTelemetryCollector>());
   collectors.push_back(std::make_unique<VariorumTelemetryCollector>());
+  collectors.push_back(std::make_unique<GpuThermalTelemetryCollector>());
   return collectors;
 }
 
 std::vector<std::string> TelemetryCollectorFactory::get_supported_types() {
-  return {"cpu", "memory", "io", "network", "omnistat", "variorum"};
+  return {"cpu", "memory", "io", "network", "omnistat", "variorum", "thermal"};
 }
 
 bool TelemetryCollectorFactory::is_supported(const std::string& type) {

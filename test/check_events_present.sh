@@ -4,20 +4,10 @@
 # exactly <count> events when =<count> is given. Earlier runs in the same build
 # directory leave their own trace files, so only the newest one is read.
 # The folder part of the glob may hold spaces; only the file name is a pattern.
-shopt -s nullglob
-pattern=$(basename -- "$1")
-IFS=  # glob the pattern, but split it at no space
-matches=("$(dirname -- "$1")"/$pattern)
-unset IFS
-shopt -u nullglob
+source "$(dirname -- "${BASH_SOURCE[0]}")/newest_trace.sh"
+newest_trace "$1"
 files=()
-if [[ ${#matches[@]} -gt 0 ]]; then
-  newest=${matches[0]}
-  for file in "${matches[@]}"; do
-    [[ "$file" -nt "$newest" ]] && newest=$file
-  done
-  files=("$newest")
-fi
+[[ -n "$newest" ]] && files=("$newest")
 shift
 
 content=""

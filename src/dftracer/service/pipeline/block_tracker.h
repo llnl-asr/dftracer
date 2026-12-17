@@ -244,6 +244,21 @@ class ParallelBlockClaimer {
     }
   }
 
+  /** Include blocks claimed by a drain thread until replay releases them. */
+  bool pending(uint32_t pid) const {
+    const auto head = ring_.header()->head.load(std::memory_order_acquire);
+    for (auto seq = tail(); seq < head; ++seq) {
+      const auto& block = ring_.block(seq);
+      if (block.armed.load(std::memory_order_acquire) != ring_.epoch(seq))
+        continue;
+      // The producer publishes its pid with owner, after advancing head.
+      if (!block.owner.load(std::memory_order_acquire) ||
+          block.owner_pid.load(std::memory_order_relaxed) == pid)
+        return true;
+    }
+    return false;
+  }
+
   /** Complete blocks no thread has claimed yet. */
   uint64_t ready_blocks() {
     const uint64_t head = ring_.header()->head.load(std::memory_order_acquire);

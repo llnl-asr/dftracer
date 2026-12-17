@@ -107,6 +107,33 @@ void test_environment_variables() {
   unsetenv("DFTRACER_ENABLE_AGGREGATION");
   unsetenv("DFTRACER_ENABLE");
 
+  // DFTRACER_DISABLE_TIDS=1 turns thread ids off; 0 leaves them on.
+  for (const char* value : {"1", "true", "0", ""}) {
+    setenv("DFTRACER_ENABLE", "1", 1);
+    setenv("DFTRACER_DISABLE_TIDS", value, 1);
+    auto cfg = std::make_shared<ConfigurationManager>();
+    const bool off = value[0] == '1' || value[0] == 't';
+    DFT_CHECK(cfg->tids == !off);
+  }
+  unsetenv("DFTRACER_DISABLE_TIDS");
+  // ... and overrides features.tid in the YAML both ways.
+  const std::string tid_yaml = "/tmp/test_tid_override.yaml";
+  for (const char* yaml_tid : {"True", "False"}) {
+    std::ofstream(tid_yaml)
+        << "enable: True\nfeatures:\n  tid: " << yaml_tid << "\n";
+    setenv("DFTRACER_CONFIGURATION", tid_yaml.c_str(), 1);
+    DFT_CHECK(std::make_shared<ConfigurationManager>()->tids ==
+              (yaml_tid[0] == 'T'));
+    setenv("DFTRACER_DISABLE_TIDS", "0", 1);
+    DFT_CHECK(std::make_shared<ConfigurationManager>()->tids == true);
+    setenv("DFTRACER_DISABLE_TIDS", "1", 1);
+    DFT_CHECK(std::make_shared<ConfigurationManager>()->tids == false);
+    unsetenv("DFTRACER_DISABLE_TIDS");
+  }
+  unsetenv("DFTRACER_CONFIGURATION");
+  std::filesystem::remove(tid_yaml);
+  unsetenv("DFTRACER_ENABLE");
+
   // Traces are always compressed and always carry metadata: turning either
   // off is ignored (requires DFTRACER_ENABLE=1 to be read at all).
   setenv("DFTRACER_ENABLE", "1", 1);
@@ -517,6 +544,35 @@ void test_papi_yaml_configuration() {
   std::cout << "✓ PAPI YAML configuration tests passed" << std::endl;
 }
 
+void test_gpu_temperature_configuration() {
+  std::cout << "Testing GPU temperature configuration..." << std::endl;
+
+  clear_papi_environment();
+  unsetenv("DFTRACER_DISABLE_GPU_TEMPERATURE");
+  DFT_CHECK(std::make_shared<ConfigurationManager>()->gpu_temperature);
+
+  setenv("DFTRACER_ENABLE", "1", 1);
+  setenv("DFTRACER_DISABLE_GPU_TEMPERATURE", "1", 1);
+  DFT_CHECK(!std::make_shared<ConfigurationManager>()->gpu_temperature);
+  unsetenv("DFTRACER_DISABLE_GPU_TEMPERATURE");
+  clear_papi_environment();
+
+  std::string yaml_path = "/tmp/test_gpu_temperature.yaml";
+  {
+    std::ofstream yaml_file(yaml_path);
+    yaml_file << "enable: true\n";
+    yaml_file << "features:\n";
+    yaml_file << "  gpu_temperature:\n";
+    yaml_file << "    enable: false\n";
+  }
+  setenv("DFTRACER_CONFIGURATION", yaml_path.c_str(), 1);
+  DFT_CHECK(!std::make_shared<ConfigurationManager>()->gpu_temperature);
+  std::filesystem::remove(yaml_path);
+  clear_papi_environment();
+
+  std::cout << "GPU temperature configuration tests passed" << std::endl;
+}
+
 // DFTRACER_MIN_DURATION_NS / features.min_duration_ns: events shorter than
 // it are skipped (DFTLogger::log). Off (0) by default; ENV overrides YAML.
 void test_min_duration() {
@@ -573,6 +629,7 @@ int main(int argc, char* argv[]) {
     test_papi_environment_configuration();
     test_gpu_counters_environment_configuration();
     test_papi_yaml_configuration();
+    test_gpu_temperature_configuration();
     test_min_duration();
 
     std::cout << "\n✓ All Configuration Manager tests passed!" << std::endl;

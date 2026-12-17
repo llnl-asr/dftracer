@@ -18,7 +18,8 @@
  * has raw(std::string_view), escaped(std::string_view), i64(int64_t),
  * u64(uint64_t) and f64(double).
  *
- * Values print as ostream prints them (double as %g). Keys and strings are
+ * Numbers print as JSON numbers (line_format::format_double for a double).
+ * Keys and strings are
  * escaped; RawJson is written as it is.
  */
 namespace dftracer {

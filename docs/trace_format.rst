@@ -47,7 +47,8 @@ free-form and holds the sub-category within that layer.
  4         HIP            rocprofiler (cat: the kind name, or GPU_COUNTER)
  5         HDF5           HDF5 interception
  6         PYTHON         Python API (cat: caller-supplied)
- 7         PSUTIL         dftracer_service telemetry (cat: sys, net, io)
+ 7         PSUTIL         dftracer_service telemetry (cat: sys, net, io,
+                          gpu)
  8         FINSTRUMENT    ``-finstrument-functions`` (cat: FUNC)
  9         CPP_APP        C++ API (``DFTRACER_CPP_*``)
  10        MPI            MPI and MPI-IO interception (cat: MPIIO, or the
@@ -140,6 +141,11 @@ Every line is valid JSON. Names, categories, ``args`` keys and string values
 are escaped: ``"`` as ``\"``, ``\`` as ``\\`` and control characters as
 ``\u00XX``. Other bytes, UTF-8 included, are written as they are, so the
 strings of `Hash Events`_ are the real names.
+A double in ``args`` is written as ``%g`` writes it in the C locale (6 significant digits), and a NaN or an infinity as ``null``.
+
+No line has a size limit: a long name, key or value is written whole.
+An event that is larger than one buffer record (16 KB) is written as its own Complete event and is not aggregated.
+An aggregated row of any size is also written whole.
 
 ----------------------------------------
 Complete Events
@@ -219,6 +225,46 @@ marker ("cat": "CUDA_MARKER") keeps its full name too. A CUDA kernel or NVTX
 marker with no reported name is named ``kernel`` or ``marker``. Releases up to
 ``v2.3.0`` cut CUDA kernel and marker names to their first 64 characters.
 
+GPU activity categories
+************************
+
+Tools may rely on this fixed list of "cat" values for GPU activity: records
+that rocprofiler or CUPTI hands over after the work, not host API calls. Some
+of them are host activity that CUPTI reports the same way: ``CUDA_SYNC``
+(a host thread waiting), ``CUDA_MEMORY`` (allocations and frees),
+``CUDA_MARKER`` (NVTX ranges) and ``CUDA_OVERHEAD`` (driver and CUPTI
+overhead).
+
+* HIP: ``KERNEL_DISPATCH``, ``MEMORY_COPY``, ``SCRATCH_MEMORY``,
+  ``PAGE_MIGRATION``, ``GPU_COUNTER`` and every cat that starts with
+  ``KFD_``. The driver events depend on the ROCm version: ROCm 6.x
+  (rocprofiler-sdk before 1.0) writes ``PAGE_MIGRATION``, and ROCm 7.x writes
+  ``KFD_EVENT_*`` cats. rocprofiler-sdk in ROCm 7.2.1 also has
+  ``KFD_PAGE_MIGRATE``, ``KFD_PAGE_FAULT`` and ``KFD_QUEUE`` kinds, which
+  DFTracer does not turn on yet.
+* CUDA: ``CUDA_KERNEL``, ``CUDA_MEMCPY``, ``CUDA_MEMCPY_P2P``,
+  ``CUDA_MEMSET``, ``CUDA_MEMORY``, ``CUDA_SYNC``, ``CUDA_OVERHEAD``,
+  ``CUDA_UNIFIED_MEMORY``, ``CUDA_GRAPH`` and ``CUDA_MARKER``.
+
+The host calls that start such work are not in the list: ``HIP_RUNTIME_API``,
+``HSA_*_API``, ``RCCL_API``, ``CUDA_RUNTIME_API`` and ``CUDA_DRIVER_API``. A
+change that adds a GPU activity cat must add it to this list and to
+``gen_dist`` in dftracer-utils at the same time.
+
+The event "tid" of a ``KERNEL_DISPATCH``, ``MEMORY_COPY`` or ``GPU_COUNTER``
+event is the host thread that launched the work. A ``SCRATCH_MEMORY`` event
+has the thread that rocprofiler reports, which is the thread of its scratch
+callback and may be a runtime thread. With thread ids off
+(``DFTRACER_DISABLE_TIDS=1``), "tid" is 0 and ``args.tid`` holds the thread
+of these four. The driver starts ``PAGE_MIGRATION`` and ``KFD_*`` events, so
+they have no launching thread and are written on the rocprofiler thread. A
+CUDA activity event is written on the thread that CUPTI hands its record
+buffer to, which is CUPTI's own thread, or the app thread that finalizes for
+the last records. A ``CUDA_OVERHEAD`` event of a thread object
+also has CUPTI's thread and process ids in ``args.tid`` and ``args.pid``.
+CUPTI's thread id is its default kind (``pthread_self()`` on Linux), not the
+kernel thread id in "tid", so do not join the two.
+
 ----------------------------------------
 Counter Events
 ----------------------------------------
@@ -226,7 +272,7 @@ Counter Events
 A COUNTER event ("ph": 2) is a time-series sample: one snapshot of a value
 that changes over time, such as system CPU usage or memory pressure. These
 are emitted by ``dftracer_service``'s telemetry collectors (cat "sys", "io",
-"net"; type PSUTIL), one event per collector per sampling interval. Unlike a
+"net", "gpu"; type PSUTIL), one event per collector per sampling interval. Unlike a
 Complete event, a Counter event has no duration: it describes an instant, not
 a span.
 
@@ -238,6 +284,23 @@ a span.
 per-core collector emits one such event per core, named "cpu0", "cpu1", ...).
 "args" holds the sampled values for that instant — here, the percentage of
 time spent in each CPU state since the previous sample.
+
+On a node with AMD GPUs, ``dftracer_service`` also writes one "temperature"
+counter per interval with cat "gpu" and type 7. It reads the amdgpu hwmon
+sensors in ``/sys/class/hwmon``. Each key in "args" is
+``socket_<S>.GPU_<N>.<sensor>`` and holds degrees Celsius. ``<sensor>`` is the
+hwmon label, such as ``junction`` (the hotspot) or ``mem`` (HBM), or
+``temp<K>`` for a sensor with no label. GPUs are numbered in PCI bus order and
+sockets as Variorum numbers them, so the keys match the Variorum "power" record
+with cat "gpu". The keys differ from Variorum's when ROCm leaves out a GPU
+that has no KFD node, when a GPU runs in a compute-partition mode (TPX or CPX),
+since ROCm lists each partition as a GPU, or when the service runs in a cpuset
+that leaves out a whole CPU package.
+``DFTRACER_DISABLE_GPU_TEMPERATURE=1`` turns the record off.
+
+.. code-block:: bash
+
+    {"name":"temperature","cat":"gpu","type":7,"ts":1797537142307511,"ph":2,"pid":0,"tid":0,"args":{"hhash":"90de5b7d1eccc224","socket_0.GPU_0.junction":46.0,"socket_0.GPU_0.mem":42.0,"socket_1.GPU_1.junction":46.0,"socket_1.GPU_1.mem":44.0}}
 
 ----------------------------------------
 Aggregated Events
@@ -300,7 +363,7 @@ Once, at finalize:
 
 .. code-block:: bash
 
-    {"id":257,"name":"end","cat":"dftracer","type":1,"pid":13916,"tid":13916,"ts":1793772883174841,"dur":0,"ph":1,"args":{"hhash":"2cbe8604f36e21bf","app":{},"used":{"LIBC_IO":1,"MPI":1},"cfg":{"enable":1,"metadata":1,"core_affinity":0,"time_metric":"US","io":1,"posix":1,"stdio":1,"trace_all_files":0,"tids":1,"bind_signals":0,"write_buffer_size":16777216,"trace_interval_ms":10,"min_duration_ns":0,"libuv_thread_count":1,"variorum_power":1,"aggregation_enable":1,"pc_mode":0,"aggregation_type":"SELECTIVE","bind":1,"log_file":"/work/traces/openmpi-5.0.3/ior-680a7086970519bf-preload.pfw.gz"},"build":{"mpi":1,"hdf5":0,"hip":0,"cuda":0,"finstrument":0,"variorum":0},"num_events":256}}
+    {"id":257,"name":"end","cat":"dftracer","type":1,"pid":13916,"tid":13916,"ts":1793772883174841,"dur":0,"ph":1,"args":{"hhash":"2cbe8604f36e21bf","app":{},"used":{"LIBC_IO":1,"MPI":1},"cfg":{"enable":1,"metadata":1,"core_affinity":0,"time_metric":"US","io":1,"posix":1,"stdio":1,"trace_all_files":0,"tids":1,"bind_signals":0,"write_buffer_size":16777216,"trace_interval_ms":10,"min_duration_ns":0,"libuv_thread_count":1,"variorum_power":1,"gpu_temperature":1,"aggregation_enable":1,"pc_mode":0,"aggregation_type":"SELECTIVE","bind":1,"log_file":"/work/traces/openmpi-5.0.3/ior-680a7086970519bf-preload.pfw.gz"},"build":{"mpi":1,"hdf5":0,"hip":0,"cuda":0,"finstrument":0,"variorum":0},"num_events":256}}
 
 .. _`Hash Events`:
 
@@ -327,7 +390,7 @@ Once, at finalize:
    * - ``FH``
      - The first time each path is hashed: the working directory, then each file touched
      - ``name``: the path; ``value``: its hash
-     - Resolve ``fhash`` in POSIX, STDIO and MPI-IO events, and ``cwd`` in ``start``, to a path
+     - Resolve ``fhash`` in POSIX, STDIO and MPI-IO events, ``cwd`` in ``start``, and ``arg<N>_hash`` (every argv entry) and ``pathname_hash`` in ``exec*`` events, to a path
    * - ``SH``
      - The first time each string is hashed: the command line and executable name, among others
      - ``name``: the string; ``value``: its hash

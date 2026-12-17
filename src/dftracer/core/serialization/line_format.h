@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -106,6 +107,35 @@ inline void escaped(W& w, std::string_view s) {
   if (run < s.size()) w.raw(s.substr(run));
 }
 
+/** Room format_double() needs. */
+constexpr size_t kDoubleChars = 32;
+
+/**
+ * `v` as a JSON number into `out` (kDoubleChars bytes), as printf's "%g" in
+ * the C locale (6 digits, the text traces always had). NaN and infinity,
+ * which JSON has no number for, are null. Returns the length.
+ */
+inline size_t format_double(char* out, double v) {
+  if (!std::isfinite(v)) {
+    std::memcpy(out, "null", 4);
+    return 4;
+  }
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+  return static_cast<size_t>(
+      std::to_chars(out, out + kDoubleChars, v, std::chars_format::general, 6)
+          .ptr -
+      out);
+#else
+  int n = std::snprintf(out, kDoubleChars, "%g", v);
+  if (n <= 0) return 0;
+  if (n >= static_cast<int>(kDoubleChars)) n = kDoubleChars - 1;
+  // snprintf follows LC_NUMERIC; JSON needs a decimal point.
+  for (int i = 0; i < n; ++i)
+    if (out[i] == ',') out[i] = '.';
+  return static_cast<size_t>(n);
+#endif
+}
+
 /** Appends to a std::string; the writer of the text that is built once. */
 struct Text {
   std::string& text;
@@ -124,9 +154,9 @@ inline std::string quoted(std::string_view s) {
 
 /**
  * Bounded writer for one line of at most DFTRACER_SERIALIZATION_EVENT_MAX
- * bytes, newline included; a longer one is cut. It is also the writer
- * metadata_json writes an event's args into, so a line and its args go
- * straight into the trace buffer.
+ * bytes, newline included. A longer line moves whole into `overflow` when
+ * one is given, else it is cut. It is also the writer metadata_json writes an
+ * event's args into, so a line and its args go straight into the trace buffer.
  */
 namespace detail {
 // Writes `v` in decimal so that it ends at `end`; returns where it starts.
@@ -242,14 +272,16 @@ __attribute__((always_inline)) inline char* emit(char* p, int64_t v) {
 
 class Line {
  public:
-  explicit Line(char* out)
+  explicit Line(char* out, std::string* overflow = nullptr)
       : begin_(out),
         p_(out),
-        end_(out + DFTRACER_SERIALIZATION_EVENT_MAX - 2) {}
+        end_(out + DFTRACER_SERIALIZATION_EVENT_MAX - 2),
+        overflow_(overflow) {}
 
   __attribute__((always_inline)) void raw(std::string_view s) {
     size_t n = s.size();
     if (n > static_cast<size_t>(end_ - p_)) {
+      if (overflow_ != nullptr) return spill(s);
       n = static_cast<size_t>(end_ - p_);
       cut_ = true;
     }
@@ -266,11 +298,8 @@ class Line {
   __attribute__((always_inline)) void i64(int64_t v) { number(v); }
   __attribute__((always_inline)) void u64(uint64_t v) { number(v); }
   void f64(double v) {
-    // ostream's default for double: %g with precision 6.
-    char tmp[32];
-    const int n = std::snprintf(tmp, sizeof(tmp), "%g", v);
-    const size_t len = n > 0 ? static_cast<size_t>(n) : 0;
-    raw(std::string_view(tmp, std::min(len, sizeof(tmp) - 1)));
+    char tmp[kDoubleChars];
+    raw(std::string_view(tmp, format_double(tmp, v)));
   }
   template <typename T>
   __attribute__((always_inline)) void number(T v) {
@@ -297,8 +326,15 @@ class Line {
   }
   bool cut() const { return cut_; }
   size_t size() const { return static_cast<size_t>(p_ - begin_); }
-  /** Ends the line (newline, then a NUL not counted); returns its size. */
+  /**
+   * Ends the line (newline, then a NUL not counted); returns its size, or 0
+   * when the line went into `overflow`.
+   */
   size_t finish(const char* what, int index) {
+    if (spilled_) {
+      overflow_->push_back('\n');
+      return 0;
+    }
     if (cut_) {
       DFTRACER_LOG_WARN("%s truncated event %d to %zu bytes", what, index,
                         DFTRACER_SERIALIZATION_EVENT_MAX - 1);
@@ -309,10 +345,23 @@ class Line {
   }
 
  private:
+  // From the first piece that does not fit, the line is built in overflow_.
+  // end_ = p_ sends each later piece here too.
+  __attribute__((noinline)) void spill(std::string_view s) {
+    if (!spilled_) {
+      overflow_->assign(begin_, static_cast<size_t>(p_ - begin_));
+      spilled_ = true;
+      end_ = p_;
+    }
+    overflow_->append(s.data(), s.size());
+  }
+
   char* begin_;
   char* p_;
   char* end_;
+  std::string* overflow_;
   bool cut_ = false;
+  bool spilled_ = false;
 };
 
 namespace detail {

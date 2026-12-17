@@ -609,7 +609,10 @@ void PAPICounterFunction::initialize() {
   sampler_ready = std::promise<void>();
   auto counting = sampler_ready.get_future();
   sampler_running.store(true);
-  sampler_thread = std::thread([this]() { this->run_sampler(); });
+  {
+    dftracer::AsyncSignalsBlocked blocked;
+    sampler_thread = std::thread([this]() { this->run_sampler(); });
+  }
 
   // Counter discovery probes every preset the machine offers and takes a few
   // milliseconds. Threads the application starts in that window would not be

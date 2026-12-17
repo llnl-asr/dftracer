@@ -510,20 +510,52 @@ target_link_libraries(test_long_event ${PROJECT_NAME}_core_dbg)
 add_dependencies(test_long_event ${PROJECT_NAME}_core_dbg)
 set(test_name test_long_event)
 df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/${test_name})
-# No pc_ twin: it needs every line to be JSON, and the cut line is not
-# (Line::raw cuts at a byte limit).
-get_property(_names GLOBAL PROPERTY DFTRACER_TEST_NAMES)
-list(REMOVE_ITEM _names ${test_name})
-set_property(GLOBAL PROPERTY DFTRACER_TEST_NAMES ${_names})
 set_common_properties(${test_name})
+df_clean_traces(${test_name})
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
 df_add_test(check_events_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_events_present.sh
     ${CMAKE_CURRENT_BINARY_DIR}/${test_name}* LONG_EVENT=1 AFTER_LONG=5)
 set_tests_properties(check_events_${test_name} PROPERTIES DEPENDS ${test_name})
-# The arg is kept up to the cut, not dropped.
-df_add_test(check_long_arg_${test_name} ${BASH_PROGRAM} -c
-    "zcat -f \"$(ls -t ${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw* | head -1)\" | grep -Eq 'z{16000}'")
-set_tests_properties(check_long_arg_${test_name} PROPERTIES DEPENDS ${test_name})
+if(DFTRACER_TRACE_CHECK_PYTHON)
+    df_add_test(check_long_lines_${test_name} ${DFTRACER_TRACE_CHECK_PYTHON}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_long_event_trace.py
+        "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw.gz")
+    set_tests_properties(check_long_lines_${test_name} PROPERTIES DEPENDS ${test_name})
+endif()
+
+add_executable(test_metadata_copy c/test_metadata_copy.c)
+target_link_libraries(test_metadata_copy ${PROJECT_NAME}_core_dbg)
+add_dependencies(test_metadata_copy ${PROJECT_NAME}_core_dbg)
+set(test_name test_metadata_copy)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/${test_name})
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+df_add_test(check_events_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_events_present.sh
+    ${CMAKE_CURRENT_BINARY_DIR}/${test_name}* COPY_REGION=1 COPY_RECORD=1)
+set_tests_properties(check_events_${test_name} PROPERTIES DEPENDS ${test_name})
+if(DFTRACER_TRACE_CHECK_PYTHON)
+    df_add_test(check_copy_${test_name} ${DFTRACER_TRACE_CHECK_PYTHON}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_metadata_copy_trace.py
+        "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw*")
+    set_tests_properties(check_copy_${test_name} PROPERTIES DEPENDS ${test_name})
+endif()
+
+add_executable(test_long_aggregated c/test_long_aggregated.c)
+target_link_libraries(test_long_aggregated ${PROJECT_NAME}_core_dbg)
+add_dependencies(test_long_aggregated ${PROJECT_NAME}_core_dbg)
+set(test_name test_long_aggregated)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/${test_name})
+set_common_properties(${test_name})
+df_clean_traces(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_ENABLE_AGGREGATION=1)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_AGGREGATION_TYPE=FULL)
+if(DFTRACER_TRACE_CHECK_PYTHON)
+    df_add_test(check_long_lines_${test_name} ${DFTRACER_TRACE_CHECK_PYTHON}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_long_event_trace.py
+        "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw.gz" aggregated)
+    set_tests_properties(check_long_lines_${test_name} PROPERTIES DEPENDS ${test_name})
+endif()
 
 # SIGTERM on a thread that logs: the trace is written and the process ends.
 add_executable(test_signal_teardown c/test_signal_teardown.c)
@@ -556,6 +588,41 @@ set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTIO
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
 set_tests_properties(${test_name} PROPERTIES TIMEOUT 900)
 set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
+
+# SIGTERM under LD_PRELOAD (DFTRACER_INIT=PRELOAD): buffered events must reach
+# the trace when DFTRACER_BIND_SIGNALS=1.
+add_executable(test_signal_teardown_preload c/test_signal_teardown_preload.c)
+add_dependencies(test_signal_teardown_preload ${PROJECT_NAME}_preload_dbg)
+set(test_name test_signal_teardown_preload)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/${test_name}
+    ${DFTRACER_TEST_PRELOAD_DIR}libdftracer_preload_dbg.so
+    ${CMAKE_CURRENT_BINARY_DIR}/data)
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=PRELOAD)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
+set_tests_properties(${test_name} PROPERTIES TIMEOUT 120)
+df_clean_traces(${test_name})
+df_add_test(check_events_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_events_present.sh
+    "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw.gz" open=1 write=1 close=1 unlink=1 end=1)
+set_tests_properties(check_events_${test_name} PROPERTIES DEPENDS ${test_name})
+set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
+
+# POSIX exec* interceptors must record every argv entry, not only the first 6.
+add_executable(test_exec_args c/test_exec_args.c)
+add_dependencies(test_exec_args ${PROJECT_NAME}_preload_dbg)
+set(test_name test_exec_args)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/${test_name})
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT LD_PRELOAD=${DFTRACER_TEST_PRELOAD_DIR}libdftracer_preload_dbg.so)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=PRELOAD)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INC_METADATA=1)
+df_clean_traces(${test_name})
+if(DFTRACER_TRACE_CHECK_PYTHON)
+    df_add_test(check_events_${test_name} ${DFTRACER_TRACE_CHECK_PYTHON}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_exec_args_trace.py
+        "${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw.gz")
+    set_tests_properties(check_events_${test_name} PROPERTIES DEPENDS ${test_name})
+endif()
 
 # DFTRACER_MIN_DURATION_NS: regions shorter than it are not traced; the
 # default (0) traces everything. dftracer's own events (start, end) are kept.
@@ -913,6 +980,7 @@ set_tests_properties(check_file_exists_${test_name} PROPERTIES DEPENDS ${test_na
 # ## ALL Category
 set(test_name test_py_ai_logging_disable_cat_all)
 df_add_test(${test_name} ${DFTRACER_PYTHON_EXE} ${CMAKE_CURRENT_SOURCE_DIR}/py/ai_logging.py --data_dir=${CMAKE_CURRENT_BINARY_DIR}/data --niter 3 --num_files 2 --disable-ai-cat all)
+df_clean_traces(${test_name})
 set_common_properties(${test_name} ${DFTRACER_PYTHON_H5PY_LIBDIR} ${DFTRACER_TEST_OPTIONAL_LIBDIR})
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT PYTHONPATH=$ENV{PYTHONPATH}:${CMAKE_SOURCE_DIR}/venv/${DFTRACER_LIBDIR})
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT LD_PRELOAD=${DFTRACER_TEST_PRELOAD_DIR}libdftracer_preload.so)
@@ -920,8 +988,12 @@ set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_DATA_DIR=${C
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_LOG_FILE=${CMAKE_CURRENT_BINARY_DIR}/${test_name})
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=HYBRID)
 
-df_add_test(check_file_exists_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_file_not.sh ${CMAKE_CURRENT_BINARY_DIR}/${test_name}*-app.pfw*)
+# The trace keeps its metadata and start and end lines, but no event.
+df_add_test(check_file_exists_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_no_events.sh ${CMAKE_CURRENT_BINARY_DIR}/${test_name}*-app.pfw*)
 set_tests_properties(check_file_exists_${test_name} PROPERTIES DEPENDS ${test_name})
+# Python goes in the environment: a python word on the command line would make
+# the valgrind python runner take this shell check.
+set_property(TEST check_file_exists_${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_PYTHON_EXE=${DFTRACER_PYTHON_EXE})
 
 # ## DataLoader category
 set(test_name test_py_ai_logging_disable_cat_dataloader)
@@ -1664,6 +1736,7 @@ if(DFTRACER_HIP_TRACING_ENABLE)
         set_common_properties(${test_name})
         set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT
             DFTRACER_GPU_COUNTERS=SQ_WAVES DFTRACER_MIN_DURATION_NS=1000000000
+            AMD_DIRECT_DISPATCH=1
             DFTRACER_ENABLE_AGGREGATION=1)
         set_property(TEST ${test_name} PROPERTY SKIP_RETURN_CODE 77)
         df_clean_traces(${test_name})
@@ -1675,6 +1748,24 @@ if(DFTRACER_HIP_TRACING_ENABLE)
         set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
         set_property(TEST check_${test_name} PROPERTY SKIP_RETURN_CODE 77)
 
+        # With thread ids off, each GPU_COUNTER event keeps its launching
+        # thread in args.tid.
+        set(notid_name test_hip_counters_notid_run)
+        df_add_test(${notid_name} ${CMAKE_BINARY_DIR}/bin/test_hip_counters)
+        set_common_properties(${notid_name})
+        set_property(TEST ${notid_name} APPEND PROPERTY ENVIRONMENT
+            DFTRACER_GPU_COUNTERS=SQ_WAVES DFTRACER_DISABLE_TIDS=1
+            DFTRACER_MIN_DURATION_NS=1000000000 AMD_DIRECT_DISPATCH=1)
+        set_property(TEST ${notid_name} PROPERTY SKIP_RETURN_CODE 77)
+        set_tests_properties(${notid_name} PROPERTIES RESOURCE_LOCK hip_gpu)
+        df_clean_traces(${notid_name})
+        df_add_test(check_${notid_name}
+            ${DFTRACER_PYTHON_EXE} ${CMAKE_CURRENT_SOURCE_DIR}/hip/check_hip_counters.py
+            200 SQ_WAVES "${CMAKE_CURRENT_BINARY_DIR}/${notid_name}*.pfw*"
+            "${CMAKE_CURRENT_BINARY_DIR}/.${notid_name}.status" --no-tids)
+        set_tests_properties(check_${notid_name} PROPERTIES DEPENDS ${notid_name})
+        set_property(TEST check_${notid_name} PROPERTY SKIP_RETURN_CODE 77)
+
         # The same launches with no counters: the KERNEL_DISPATCH events must
         # join with the GPU_COUNTER events on dispatch id, name and size.
         set(join_name test_hip_dispatch_run)
@@ -1682,7 +1773,7 @@ if(DFTRACER_HIP_TRACING_ENABLE)
         set_common_properties(${join_name})
         set_property(TEST ${join_name} APPEND PROPERTY ENVIRONMENT
             DFTRACER_GPU_COUNTERS= DFTRACER_MIN_DURATION_NS=0
-            DFTRACER_ENABLE_AGGREGATION=0)
+            DFTRACER_ENABLE_AGGREGATION=0 AMD_DIRECT_DISPATCH=1)
         set_property(TEST ${join_name} PROPERTY SKIP_RETURN_CODE 77)
         df_clean_traces(${join_name})
         # Page migration and KFD events come at times of their own and carry
@@ -1895,4 +1986,11 @@ foreach(_dftracer_api_check
                 DEPENDS check_events_${_dftracer_api_test})
         endif()
     endif()
+endforeach()
+
+add_executable(test_service_delivery unit/test_service_delivery.cpp)
+target_link_libraries(test_service_delivery ${PROJECT_NAME}_core_dbg rt)
+foreach(case rollover spill entry oversized retry stop compact overflow startup reap large write finalize)
+    df_add_test(unit_service_delivery_${case} ${CMAKE_BINARY_DIR}/bin/test_service_delivery ${case})
+    set_common_properties(unit_service_delivery_${case})
 endforeach()

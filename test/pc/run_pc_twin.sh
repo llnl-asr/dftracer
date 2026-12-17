@@ -24,6 +24,19 @@ app() {
   fi
 }
 
+# An empty PYTHONPATH entry (a test sets "$ENV{PYTHONPATH}:<dir>") makes
+# python list the working directory, the shared test directory, which tests
+# running in parallel change, so the two runs would list it a different number
+# of times.
+if [ -n "${PYTHONPATH:-}" ]; then
+  python_path=
+  IFS=: read -ra entries <<<"$PYTHONPATH"
+  for entry in "${entries[@]}"; do
+    [ -n "$entry" ] && python_path=${python_path:+$python_path:}$entry
+  done
+  export PYTHONPATH=$python_path
+fi
+
 rm -rf "$WORK"
 mkdir -p "$WORK/local" "$WORK/service"
 

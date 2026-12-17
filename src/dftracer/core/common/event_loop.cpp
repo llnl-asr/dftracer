@@ -167,6 +167,7 @@ bool EventLoop::start_thread() {
   }
 
   try {
+    AsyncSignalsBlocked blocked;
     loop_thread = std::thread([this]() { drive(); });
   } catch (const std::exception &error) {
     std::lock_guard<std::mutex> guard(mutex);

@@ -35,7 +35,6 @@ void dft_finalize(bool force = false);
 // Write out everything buffered so far, without stopping tracing.
 void dft_flush();
 
-// Shared helper: dump backtrace to stderr and flush.  Safe to call from
 // warn_unused_result is not silenced by a (void) cast; assigning the result
 // is. These are crash-handler writes with nothing useful to do on failure.
 #define DFTRACER_IGNORE_RESULT(expr) \
@@ -44,19 +43,39 @@ void dft_flush();
     (void)_dft_ignored;              \
   } while (0)
 
+// Finalize from a signal or terminate handler on the thread that got it. If
+// that thread was inside dftracer (TracerScope), it may hold a buffer lock
+// that finalize needs, so the trace is left unfinished instead of hanging.
+// sig, when not 0, is logged before finalize.
+inline void dftracer_finalize_in_handler(int sig = 0) {
+  if (dftracer::in_tracer()) {
+    // write(2), not stdio: the interrupted call may hold the stderr lock.
+    const char msg[] =
+        "[DFTRACER] signal inside a dftracer call: trace not finalized\n";
+    DFTRACER_IGNORE_RESULT(dftracer::POSIXBypass::get_instance().write(
+        STDERR_FILENO, msg, sizeof(msg) - 1));
+    return;
+  }
+  if (sig != 0) DFTRACER_LOG_ERROR("signal caught %d", sig);
+  dft_finalize(true);
+}
+
+// Shared helper: dump backtrace to stderr and flush.  Safe to call from
 // both signal handlers (uses async-signal-safe backtrace_symbols_fd) and
 // from C++ terminate handlers.
 inline void dftracer_dump_stack() {  // GCOVR_EXCL_START
   const int STACK_SIZE = 40;
   void* buffer[STACK_SIZE];
   int nptrs = backtrace(buffer, STACK_SIZE);
+  // Through the bypass: the traced write and fsync log and may allocate.
+  auto& posix = dftracer::POSIXBypass::get_instance();
   const char hdr[] = "=== DFTRACER STACK TRACE ===\n";
-  DFTRACER_IGNORE_RESULT(write(STDERR_FILENO, hdr, sizeof(hdr) - 1));
+  DFTRACER_IGNORE_RESULT(posix.write(STDERR_FILENO, hdr, sizeof(hdr) - 1));
   backtrace_symbols_fd(buffer, nptrs, STDERR_FILENO);
   const char ftr[] = "=== END STACK TRACE ===\n";
-  DFTRACER_IGNORE_RESULT(write(STDERR_FILENO, ftr, sizeof(ftr) - 1));
+  DFTRACER_IGNORE_RESULT(posix.write(STDERR_FILENO, ftr, sizeof(ftr) - 1));
   // fsync so the FD buffer is flushed to the OS before we die
-  DFTRACER_IGNORE_RESULT(fsync(STDERR_FILENO));
+  DFTRACER_IGNORE_RESULT(posix.fsync(STDERR_FILENO));
 }  // GCOVR_EXCL_STOP
 
 // C++ terminate handler: catches any unhandled exception, prints its
@@ -79,7 +98,7 @@ inline void dftracer_terminate_handler() {  // GCOVR_EXCL_START
     DFTRACER_IGNORE_RESULT(write(STDERR_FILENO, unk, sizeof(unk) - 1));
   }
   dftracer_dump_stack();
-  dft_finalize();
+  dftracer_finalize_in_handler();
   fflush(stderr);
   _Exit(1);
 }  // GCOVR_EXCL_STOP
@@ -96,7 +115,7 @@ inline void dftracer_reraise(int sig) {  // GCOVR_EXCL_START
   sigemptyset(&sa_dfl.sa_mask);
   sa_dfl.sa_flags = 0;
   sigaction(sig, &sa_dfl, nullptr);
-  fflush(stderr);
+  // No fflush(stderr): the interrupted call may hold its lock.
   // A handler runs with its own signal blocked, so raise() alone would wait.
   sigset_t one;
   sigemptyset(&one);
@@ -131,7 +150,7 @@ inline void* dftracer_teardown_main(void*) {  // GCOVR_EXCL_START
   } while (n < 0 && errno == EINTR);
   if (n != static_cast<ssize_t>(sizeof(sig))) return nullptr;
   DFTRACER_LOG_ERROR("signal caught %d", sig);
-  dft_finalize();
+  dft_finalize(true);
   dftracer_reraise(sig);
   return nullptr;
 }  // GCOVR_EXCL_STOP
@@ -155,13 +174,13 @@ inline void dftracer_start_teardown_thread() {
   }
   for (int fd : dftracer_teardown_pipe) fcntl(fd, F_SETFD, FD_CLOEXEC);
   dftracer_teardown_requested.store(false);
-  sigset_t all, old;
-  sigfillset(&all);
-  pthread_sigmask(SIG_SETMASK, &all, &old);
   pthread_t tid;
-  const bool started =
-      pthread_create(&tid, nullptr, &dftracer_teardown_main, nullptr) == 0;
-  pthread_sigmask(SIG_SETMASK, &old, nullptr);
+  bool started;
+  {
+    dftracer::AsyncSignalsBlocked blocked;
+    started =
+        pthread_create(&tid, nullptr, &dftracer_teardown_main, nullptr) == 0;
+  }
   if (!started) {
     dftracer_close_teardown_pipe();
     return;
@@ -187,40 +206,35 @@ inline bool dftracer_hand_off_signal(int sig) {  // GCOVR_EXCL_START
   return n == static_cast<ssize_t>(sizeof(sig));
 }  // GCOVR_EXCL_STOP
 
-// The hand-off comes first: logging and backtrace() take locks.
+// The hand-off comes first, and no logging before the in-dftracer check in
+// dftracer_finalize_in_handler: logging takes locks.
 inline void signal_handler(int sig) {  // GCOVR_EXCL_START
   if (dftracer_hand_off_signal(sig)) return;
-  DFTRACER_LOG_DEBUG("signal_handler");
-  switch (sig) {
-    case SIGINT:
-    case SIGTERM: {
-      DFTRACER_LOG_ERROR("signal caught %d", sig);
-      dft_finalize();
-      dftracer_reraise(sig);
-      break;
-    }
-    default: {
-      // Capture and emit stack trace BEFORE finalize: if the heap is
-      // corrupted (e.g. SIGABRT from free/malloc), dft_finalize() may
-      // re-abort and we would never reach backtrace() otherwise.
-      dftracer_dump_stack();
-      DFTRACER_LOG_ERROR("signal caught %d", sig);
-      dft_finalize();
-      dftracer_reraise(sig);
-    }
-  }
+  // A fault's stack comes BEFORE finalize: if the heap is corrupted (e.g.
+  // SIGABRT from free/malloc), dft_finalize() may re-abort. backtrace() is
+  // warmed up in set_signal(), so it takes no loader lock here.
+  if (!dftracer_is_teardown_signal(sig)) dftracer_dump_stack();
+  dftracer_finalize_in_handler(sig);
+  dftracer_reraise(sig);
 }  // GCOVR_EXCL_STOP
 
 inline void signal_handler_simple(int sig) {  // GCOVR_EXCL_START
   if (dftracer_hand_off_signal(sig)) return;
-  DFTRACER_LOG_DEBUG("signal_handler");
-  DFTRACER_LOG_INFO("signal caught %d", sig);
-  dft_finalize();
+  dftracer_finalize_in_handler(sig);
   dftracer_reraise(sig);
 }
 
 inline void set_signal(bool debug_symbols = true) {
   DFTRACER_LOG_DEBUG("set_signal");
+  // Resolved now: a handler's first loss log or backtrace() must not load
+  // anything.
+  (void)dftracer_logging_real_fprintf();
+  (void)dftracer_logging_real_vsnprintf();
+  dftracer::POSIXBypass::get_instance().initialize();
+  {
+    void* frame[1];
+    (void)backtrace(frame, 1);
+  }
   set_terminate_handler();
   dftracer_start_teardown_thread();
   struct sigaction sa;

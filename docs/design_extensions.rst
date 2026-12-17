@@ -54,15 +54,18 @@ event is written, straight into the trace line or the ring record; strings are
 escaped then. The first ``append`` to a key decides whether it is a list or an
 object of lists; appends of the other form to that key are ignored.
 
-Nothing is copied
------------------
+What is kept by pointer
+-----------------------
 
 As for ``update`` on a data event before this change, a region keeps what it
 is given by pointer: strings passed to ``update`` (data events and records
-alike) and to ``append``, and sub names, must outlive the region. Numbers and
-ids are stored by value. The fields of an event or record are written once,
-from its ``Metadata``, into the trace buffer (in-process) or the ring record
-(producer/consumer mode), by one writer for both
+alike) and to ``append``, and sub names, must outlive the region. A caller
+that reuses a buffer gives it to ``update_copy`` (C:
+``update_metadata_string_copy`` and ``_copy_type``,
+``DFTRACER_C_{FUNCTION,REGION}_UPDATE_STR_COPY[_TYPE]``), which stores a
+copy. Numbers and ids are stored by value. The fields of an event or record
+are written once, from its ``Metadata``, into the trace buffer (in-process)
+or the ring record (producer/consumer mode), by one writer for both
 (``serialization/metadata_json.h``). Records no longer go through a
 ``stringstream``. Python copies, as it always has: pybind11 converts its
 strings.

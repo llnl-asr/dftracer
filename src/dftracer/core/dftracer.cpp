@@ -216,6 +216,15 @@ void DFTracer::update(const char* key, const char* value, MetadataType type) {
     update_value(this->type, event_type, metadata, key, value, type);
 }
 
+void DFTracer::update_copy(const char* key, const char* value,
+                           MetadataType type) {
+  DFTRACER_LOG_DEBUG("DFTracer::update_copy event %s cat %s key %s", name, cat,
+                     key);
+  if (initialized)
+    update_value(this->type, event_type, metadata, key,
+                 std::string_view(value != nullptr ? value : ""), type);
+}
+
 void DFTracer::update_number(const char* key, int64_t value,
                              MetadataType type) {
   if (initialized)
@@ -490,6 +499,13 @@ void update_metadata_string(struct DFTracerData* data, const char* key,
   }
 }
 
+void update_metadata_string_copy(struct DFTracerData* data, const char* key,
+                                 const char* value) {
+  DFTRACER_LOG_DEBUG("dftracer.update_metadata_string_copy");
+  if (data && data->profiler)
+    static_cast<DFTracer*>(data->profiler)->update_copy(key, value);
+}
+
 void update_metadata_int_type(struct DFTracerData* data, const char* key,
                               int value, int type) {
   DFTRACER_LOG_DEBUG("dftracer.update_metadata_int_type");
@@ -509,6 +525,17 @@ void update_metadata_string_type(struct DFTracerData* data, const char* key,
     MetadataType meta_type;
     convert(type, meta_type);
     profiler->update(key, value, meta_type);
+  }
+}
+
+void update_metadata_string_copy_type(struct DFTracerData* data,
+                                      const char* key, const char* value,
+                                      int type) {
+  DFTRACER_LOG_DEBUG("dftracer.update_metadata_string_copy_type");
+  if (data && data->profiler) {
+    MetadataType meta_type;
+    convert(type, meta_type);
+    static_cast<DFTracer*>(data->profiler)->update_copy(key, value, meta_type);
   }
 }
 

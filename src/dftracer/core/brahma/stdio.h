@@ -101,7 +101,11 @@ class STDIODFTracer : public STDIO {
   STDIODFTracer(bool trace_all) : STDIO(), trace_all_files(trace_all) {
     DFTRACER_LOG_DEBUG("STDIO class intercepted");
     logger = DFT_LOGGER_INIT();
+    set_fork_table(&tracked_fh);
   }
+  // The table whose lock the pthread_atfork handlers hold across fork. The
+  // instance is never destroyed, so the pointer stays valid.
+  static void set_fork_table(dftracer::FileHandleTable* table);
   void finalize() {
     if (stop_trace) return;
     DFTRACER_LOG_DEBUG("Finalizing STDIODFTracer");

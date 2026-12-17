@@ -4,7 +4,8 @@ test/py/test_shared_init.py: every event the libraries record while one of
 them holds DFTracer is in the trace.
 
 A, B, C, P, R and T write one trace; the newest one that matches the glob is checked.
-Z writes none: its finalize before any init stops DFTracer for good.
+Z traces no region: its finalize before any init stops DFTracer for good, so
+its trace, if any, holds only dftracer's own start and end.
 F (C fork) and S (Python spawn) write a parent and a child trace, and M
 (Python and C) writes one trace for the two; the traces of one run are
 paired by the run id (the parent's pid) in the app object of their end
@@ -60,9 +61,10 @@ def main():
     pattern, case = sys.argv[1], sys.argv[2]
     files = sorted(glob.glob(pattern), key=os.path.getmtime)
     if case == "Z":
-        if files:
-            fail(f"{files}: expected no trace")
-        print("OK: no trace")
+        for f in files:
+            if read(f)[1]:
+                fail(f"{f}: expected no region, got {read(f)[1]}")
+        print("OK: no region traced")
         return
     if not files:
         fail(f"no trace files match {pattern}")

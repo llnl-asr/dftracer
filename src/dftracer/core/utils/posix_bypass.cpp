@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <dftracer/core/dftracer_config.hpp>
 
 #ifndef DFTRACER_LIBC_SO_PATH
@@ -36,8 +37,12 @@ void POSIXBypass::initialize() {
   real_open_ = reinterpret_cast<open_fn>(dlsym(libc, "open"));
   real_close_ = reinterpret_cast<close_fn>(dlsym(libc, "close"));
   real_read_ = reinterpret_cast<read_fn>(dlsym(libc, "read"));
+  real_pread_ = reinterpret_cast<pread_fn>(dlsym(libc, "pread"));
   real_write_ = reinterpret_cast<write_fn>(dlsym(libc, "write"));
   real_unlink_ = reinterpret_cast<unlink_fn>(dlsym(libc, "unlink"));
+  real_rename_ = reinterpret_cast<rename_fn>(dlsym(libc, "rename"));
+  real_lseek_ = reinterpret_cast<lseek_fn>(dlsym(libc, "lseek"));
+  real_ftruncate_ = reinterpret_cast<ftruncate_fn>(dlsym(libc, "ftruncate"));
   real_fsync_ = reinterpret_cast<fsync_fn>(dlsym(libc, "fsync"));
   real_readlink_ = reinterpret_cast<readlink_fn>(dlsym(libc, "readlink"));
   real_getcwd_ = reinterpret_cast<getcwd_fn>(dlsym(libc, "getcwd"));
@@ -46,8 +51,12 @@ void POSIXBypass::initialize() {
   assert(real_open_ != nullptr);
   assert(real_close_ != nullptr);
   assert(real_read_ != nullptr);
+  assert(real_pread_ != nullptr);
   assert(real_write_ != nullptr);
   assert(real_unlink_ != nullptr);
+  assert(real_rename_ != nullptr);
+  assert(real_lseek_ != nullptr);
+  assert(real_ftruncate_ != nullptr);
   assert(real_fsync_ != nullptr);
   assert(real_readlink_ != nullptr);
   assert(real_getcwd_ != nullptr);
@@ -66,11 +75,44 @@ ssize_t POSIXBypass::read(int fd, void* buf, size_t count) {
   return real_read_(fd, buf, count);
 }
 
+ssize_t POSIXBypass::pread(int fd, void* buf, size_t count, off_t offset) {
+  return real_pread_(fd, buf, count, offset);
+}
+
 ssize_t POSIXBypass::write(int fd, const void* buf, size_t count) {
   return real_write_(fd, buf, count);
 }
 
+size_t POSIXBypass::write_all(int fd, const void* buf, size_t count) {
+  const char* data = static_cast<const char*>(buf);
+  size_t done = 0;
+  while (done < count) {
+    errno = 0;
+    const ssize_t n = real_write_(fd, data + done, count - done);
+    if (n > 0) {
+      done += static_cast<size_t>(n);
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    if (n == 0) errno = EIO;
+    break;
+  }
+  return done;
+}
+
 int POSIXBypass::unlink(const char* pathname) { return real_unlink_(pathname); }
+
+int POSIXBypass::rename(const char* oldpath, const char* newpath) {
+  return real_rename_(oldpath, newpath);
+}
+
+off_t POSIXBypass::lseek(int fd, off_t offset, int whence) {
+  return real_lseek_(fd, offset, whence);
+}
+
+int POSIXBypass::ftruncate(int fd, off_t length) {
+  return real_ftruncate_(fd, length);
+}
 
 int POSIXBypass::fsync(int fd) { return real_fsync_(fd); }
 

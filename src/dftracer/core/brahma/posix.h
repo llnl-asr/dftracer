@@ -149,6 +149,25 @@ class POSIXDFTracer : public POSIX {
     return -1;
   }
 
+  inline void record_exec_argv(bool trace, dftracer::EventDraft* metadata,
+                               char* const argv[]) {
+    if (!trace || !this->logger->include_metadata || metadata == nullptr ||
+        argv == nullptr)
+      return;
+    dftracer::TracerScope dft_hash_scope;
+    char key[32];
+    for (size_t i = 0; argv[i] != nullptr; ++i) {
+      HashType h =
+          this->logger->hash_and_store(argv[i], METADATA_NAME_FILE_HASH);
+      if (h == NO_HASH_DEFAULT) continue;
+      int n =
+          dftracer_logging_real_snprintf()(key, sizeof(key), "arg%zu_hash", i);
+      if (n > 0 && static_cast<size_t>(n) < sizeof(key)) {
+        metadata->set(std::string_view(key, static_cast<size_t>(n)), h);
+      }
+    }
+  }
+
  public:
   POSIXDFTracer(bool trace_all, size_t table_size)
       : POSIX(),

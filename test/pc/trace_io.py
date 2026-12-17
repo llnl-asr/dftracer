@@ -1,6 +1,15 @@
 """Read the JSON lines of dftracer traces, gzip or plain."""
+import glob
 import gzip
 import json
+import os
+
+
+def newest(pattern):
+    """The newest file that matches pattern, or None. Earlier runs in a build
+    folder leave their own traces."""
+    files = glob.glob(pattern)
+    return max(files, key=os.path.getmtime) if files else None
 
 
 def iter_lines(paths, objects_only=True):

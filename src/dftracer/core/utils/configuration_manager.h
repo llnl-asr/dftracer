@@ -84,6 +84,9 @@ class ConfigurationManager {
   // costs one register read per tick and disables itself on a machine whose
   // power domains variorum cannot reach.
   bool variorum_power;
+  // GPU temperature from the amdgpu hwmon sysfs files, in the service. On by
+  // default; a node with no amdgpu sensor writes nothing.
+  bool gpu_temperature;
   bool aggregation_enable;
   AggregationType aggregation_type;
   // Producer/consumer mode: events are encoded and pushed into the shared

@@ -49,6 +49,7 @@
 #define DFTRACER_PAPI_MULTIPLEX "DFTRACER_PAPI_MULTIPLEX"
 #define DFTRACER_PAPI_SAMPLE_INTERVAL_MS "DFTRACER_PAPI_SAMPLE_INTERVAL_MS"
 #define DFTRACER_DISABLE_VARIORUM_POWER "DFTRACER_DISABLE_VARIORUM_POWER"
+#define DFTRACER_DISABLE_GPU_TEMPERATURE "DFTRACER_DISABLE_GPU_TEMPERATURE"
 #define DFTRACER_GPU_COUNTERS "DFTRACER_GPU_COUNTERS"
 #define DFTRACER_ENABLE_PC_MODE "DFTRACER_ENABLE_PC_MODE"
 #define DFTRACER_SERVICE_SHM "DFTRACER_SERVICE_SHM"
@@ -122,6 +123,9 @@ static const uint16_t DFT_SHM_INTERN_MAX = 0x7fff;
 // How long finalize waits for a thread that is inside a log call to leave
 // it; past that, its block is left for the service to take over.
 static const uint64_t DFT_SHM_FINALIZE_WAIT_NS = 100000000ULL;
+// How long the last finalize waits for such a thread: its event may still go
+// to the spill file, which closes next. Past that, the event is lost.
+static const uint64_t DFT_SHM_FINAL_WAIT_NS = 10000000000ULL;
 // How long a producer waits for room for a control record (hello, goodbye,
 // app name, rank): there is no spill file for those, and they are rare.
 static const uint64_t DFT_SHM_CONTROL_WAIT_NS = 5000000000ULL;

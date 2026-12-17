@@ -51,6 +51,7 @@ class LaneBuffer {
 
  private:
   void wrote(size_t size);
+  void write_long_line();
   void drain(bool all, ProcessID process_id);
   const char* app_name() const {
     return app_name_.empty() ? nullptr : app_name_.c_str();
@@ -65,6 +66,8 @@ class LaneBuffer {
   size_t used_ = 0;
   size_t capacity_ = 0;
   ChunkSink* sink_ = nullptr;
+  // A line too long for the chunk's slack (JsonLines' overflow).
+  std::string long_line_;
   bool finished_ = false;
 };
 }  // namespace dftracer

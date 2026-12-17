@@ -3,14 +3,13 @@
 // NodeTraceFile::complete_members() counts only whole members.
 #include <dftracer/core/compression/gzip_compression.h>
 #include <dftracer/service/pipeline/node_trace_file.h>
-#include <isa-l/igzip_lib.h>
 
 #include <cstdio>
 #include <random>
 #include <string>
-#include <vector>
 
 #include "check.h"
+#include "test_files.h"
 
 using namespace dftracer;
 
@@ -37,38 +36,9 @@ std::string trace_text(size_t bytes, uint64_t seed) {
 }
 
 std::string compress(GzipCompression& gz, const std::string& text) {
-  // compress() copies the member back into the buffer, which must hold it
-  // even for data that does not compress.
-  std::vector<char> buf(text.begin(), text.end());
-  buf.resize(text.size() + text.size() / 8 + 65536);
-  const size_t n = gz.compress(buf.data(), text.size());
-  DFT_CHECK(n > 0);
-  return std::string(buf.data(), n);
-}
-
-// Every member of `z`, decompressed one at a time.
-std::string inflate_all(const std::string& z, size_t* members) {
-  std::string out;
-  std::vector<uint8_t> tmp(1u << 16);
-  inflate_state s;
-  size_t at = 0;
-  *members = 0;
-  while (at < z.size()) {
-    isal_inflate_init(&s);
-    s.crc_flag = ISAL_GZIP;
-    s.next_in = reinterpret_cast<uint8_t*>(const_cast<char*>(z.data() + at));
-    s.avail_in = static_cast<uint32_t>(z.size() - at);
-    while (s.block_state != ISAL_BLOCK_FINISH) {
-      s.next_out = tmp.data();
-      s.avail_out = static_cast<uint32_t>(tmp.size());
-      DFT_CHECK(isal_inflate(&s) == ISAL_DECOMP_OK);
-      out.append(reinterpret_cast<char*>(tmp.data()), tmp.size() - s.avail_out);
-    }
-    at = static_cast<size_t>(reinterpret_cast<const char*>(s.next_in) -
-                             z.data());
-    ++*members;
-  }
-  return out;
+  const std::string_view member = gz.compress(text.data(), text.size());
+  DFT_CHECK(!member.empty());
+  return std::string(member);
 }
 
 // A SYNC_FLUSH block end leaves the empty stored block 00 00 ff ff.
