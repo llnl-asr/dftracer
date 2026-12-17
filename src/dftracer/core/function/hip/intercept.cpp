@@ -972,6 +972,7 @@ void HIPFunction::report_missing_dispatches() {
 // Register all buffer tracing services and start the context.
 int HIPFunction::tool_init(rocprofiler_client_finalize_t fini_func,
                            void* tool_data) {
+  dftracer::TracerScope scope;
   DFTRACER_LOG_DEBUG("HIP Intercept class initialized");
   // dftracer registers twice when rocprofiler is not up yet as it loads:
   // rocprofiler_force_configure in initialize() and the exported

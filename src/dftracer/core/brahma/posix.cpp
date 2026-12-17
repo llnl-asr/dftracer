@@ -806,7 +806,14 @@ int brahma::POSIXDFTracer::execvpe(const char* pathname, char* const argv[],
 
 int brahma::POSIXDFTracer::fork() {
   BRAHMA_MAP_OR_FAIL(fork);
-  int ret = __real_fork();
+  int ret;
+  {
+    // pthread_atfork handlers run inside fork, and a child handler that runs
+    // before reinitialize below (ROCm 7 makes a pipe) would be traced with the
+    // parent's pid and ids.
+    dftracer::TracerScope scope;
+    ret = __real_fork();
+  }
   if (ret == 0) {
     // zero comes for forked childs. This child has not called MPI_Init
     // itself, so tracing code must not touch MPI here (see

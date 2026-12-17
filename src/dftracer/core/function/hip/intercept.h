@@ -17,6 +17,7 @@
 #ifdef DFTRACER_HIP_TRACING_ENABLE
 
 #include <dftracer/core/common/logging.h>
+#include <dftracer/core/common/tracer_scope.h>
 #include <dftracer/core/function/generic_function.h>
 #include <dftracer/core/utils/posix_bypass.h>
 #include <rocprofiler-sdk/buffer.h>
@@ -183,6 +184,9 @@ class HIPFunction : public dftracer::GenericFunction {
   }
 
   void initialize() override {
+    // rocprofiler-sdk starts up inside force_configure (getcwd, sysconf,
+    // pipe2); that is DFTracer's I/O, not the application's.
+    dftracer::TracerScope scope;
     DFTRACER_LOG_DEBUG("Initializing HIPFunction instance");
     if (!device_present()) {
       if (dftracer::POSIXBypass::get_instance().access("/dev/kfd", F_OK) == 0) {
