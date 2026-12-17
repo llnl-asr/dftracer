@@ -1633,6 +1633,35 @@ if(DFTRACER_HIP_TRACING_ENABLE)
             "${CMAKE_CURRENT_BINARY_DIR}/.${test_name}.status")
         set_tests_properties(check_${test_name} PROPERTIES DEPENDS ${test_name})
         set_property(TEST check_${test_name} PROPERTY SKIP_RETURN_CODE 77)
+
+        # The same launches with no counters: the KERNEL_DISPATCH events must
+        # join with the GPU_COUNTER events on dispatch id, name and size.
+        set(join_name test_hip_dispatch_run)
+        df_add_test(${join_name} ${CMAKE_BINARY_DIR}/bin/test_hip_counters)
+        set_common_properties(${join_name})
+        set_property(TEST ${join_name} APPEND PROPERTY ENVIRONMENT
+            DFTRACER_GPU_COUNTERS= DFTRACER_MIN_DURATION_NS=0
+            DFTRACER_ENABLE_AGGREGATION=0)
+        set_property(TEST ${join_name} PROPERTY SKIP_RETURN_CODE 77)
+        df_clean_traces(${join_name})
+        # Page migration and KFD events come at times of their own and carry
+        # addresses, so the service twin's trace cannot match this one.
+        set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${join_name})
+        # One HIP run at a time, so no other process adds to a counted launch.
+        set_tests_properties(${test_name} ${join_name} PROPERTIES RESOURCE_LOCK hip_gpu)
+
+        df_add_test(check_${join_name}
+            ${DFTRACER_PYTHON_EXE} ${CMAKE_CURRENT_SOURCE_DIR}/hip/check_hip_dispatch_join.py
+            200 "${CMAKE_CURRENT_BINARY_DIR}/${join_name}*.pfw*"
+            "${CMAKE_CURRENT_BINARY_DIR}/.${join_name}.status"
+            "${CMAKE_CURRENT_BINARY_DIR}/${test_name}*.pfw*"
+            "${CMAKE_CURRENT_BINARY_DIR}/.${test_name}.status")
+        # Fixtures, not DEPENDS, so -R on the check alone still runs both.
+        set_tests_properties(${test_name} PROPERTIES FIXTURES_SETUP run_${test_name})
+        set_tests_properties(${join_name} PROPERTIES FIXTURES_SETUP run_${join_name})
+        set_tests_properties(check_${join_name} PROPERTIES
+            FIXTURES_REQUIRED "run_${test_name};run_${join_name}")
+        set_property(TEST check_${join_name} PROPERTY SKIP_RETURN_CODE 77)
     endif()
 endif()
 
@@ -1734,6 +1763,10 @@ if(DFTRACER_TEST_PC_MODE AND TARGET ${PROJECT_NAME}_service)
         if(_timeout)
             math(EXPR _timeout "${_timeout} * 2 + 60")
             set_tests_properties(${_twin} PROPERTIES TIMEOUT ${_timeout})
+        endif()
+        get_test_property(${_test} RESOURCE_LOCK _lock)
+        if(_lock)
+            set_tests_properties(${_twin} PROPERTIES RESOURCE_LOCK "${_lock}")
         endif()
         get_test_property(${_test} LABELS _labels)
         if(_labels)

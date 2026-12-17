@@ -337,6 +337,12 @@ void HIPFunction::tool_tracing_callback(rocprofiler_context_id_t context,
       metadata->set("correlation_id", record->correlation_id.external.value);
       metadata->set("kernel_id", record->dispatch_info.kernel_id);
       metadata->set("dispatch_id", record->dispatch_info.dispatch_id);
+      metadata->set("grid_x", record->dispatch_info.grid_size.x);
+      metadata->set("grid_y", record->dispatch_info.grid_size.y);
+      metadata->set("grid_z", record->dispatch_info.grid_size.z);
+      metadata->set("workgroup_x", record->dispatch_info.workgroup_size.x);
+      metadata->set("workgroup_y", record->dispatch_info.workgroup_size.y);
+      metadata->set("workgroup_z", record->dispatch_info.workgroup_size.z);
       // An exception here makes rocprofiler drop the whole batch of records.
       std::string event_name;
       {

@@ -165,14 +165,16 @@ Finally, "args" is a dictionary of other events.
 A GPU kernel launch traced through rocprofiler ("cat": "KERNEL_DISPATCH") has
 the kernel's full mangled symbol name in "name", such as
 ``_Z25xs_lookup_kernel_baseline6Inputs14SimulationData``, rocprofiler's
-kernel id in ``args.kernel_id`` and its launch number in ``args.dispatch_id``. Demangle the name when you read the trace, for
-example with ``c++filt``. An ``extern "C"`` kernel has its plain name, which
+kernel id in ``args.kernel_id``, its launch number in ``args.dispatch_id`` and
+its launch size in work items in ``args.grid_x``, ``grid_y``, ``grid_z``,
+``workgroup_x``, ``workgroup_y`` and ``workgroup_z``. Demangle the name when
+you read the trace, for example with ``c++filt``. An ``extern "C"`` kernel has its plain name, which
 ``c++filt`` leaves as it is. A kernel whose symbol rocprofiler did not report is
 named ``kernel``.
 
 .. code-block:: bash
 
-    {"id":380958,"name":"_Z25xs_lookup_kernel_baseline6Inputs14SimulationData","cat":"KERNEL_DISPATCH","type":4,"pid":1517254,"tid":1517254,"ts":1795940872220220,"dur":34715,"ph":1,"args":{"hhash":"e774b5f48bf6a57e","correlation_id":0,"kernel_id":11,"dispatch_id":380}}
+    {"id":380958,"name":"_Z25xs_lookup_kernel_baseline6Inputs14SimulationData","cat":"KERNEL_DISPATCH","type":4,"pid":1517254,"tid":1517254,"ts":1795940872220220,"dur":34715,"ph":1,"args":{"hhash":"e774b5f48bf6a57e","correlation_id":0,"kernel_id":11,"dispatch_id":380,"grid_x":17000192,"grid_y":1,"grid_z":1,"workgroup_x":256,"workgroup_y":1,"workgroup_z":1}}
 
 Older traces put the kernel id in front of the name. Releases up to ``v2.3.0``
 also cut the symbol to its first 15 characters, such as

@@ -88,6 +88,14 @@ if [ "$rc_local" -ne "$rc_pc" ]; then
   tail -n 20 "$WORK/local.out" "$WORK/pc.out"
   exit 1
 fi
+# With no trace comparison, the same failure in both modes must not pass.
+# 77 is the tests' skip code.
+if [ "${DFTRACER_TWIN_SKIP_COMPARE:-0}" = 1 ] && [ "$rc_local" -ne 0 ] &&
+  [ "$rc_local" -ne 77 ]; then
+  echo "both modes failed with exit status $rc_local"
+  tail -n 20 "$WORK/local.out" "$WORK/pc.out"
+  exit 1
+fi
 # In producer/consumer mode a process writes only spill files of its own.
 own=()
 for f in "$LOG"-*; do

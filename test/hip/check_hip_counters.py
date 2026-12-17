@@ -165,32 +165,43 @@ def check_trace(path, min_launches, counters, events=None):
     return True
 
 
-def check_run(status_path, paths, min_launches, counters):
+def run_trace(status_path, paths):
+    """Return (exit code, path, events) of the run that wrote status_path.
+
+    The exit code is None when the run's trace was found.
+    """
     if not os.path.exists(status_path):
         print(f"ERROR: no status file {status_path}", file=sys.stderr)
-        return 1
+        return 1, None, None
     with open(status_path) as handle:
         status = handle.read().split()
     if status == ["skipped"]:
         print("The HIP workload found no usable GPU and was skipped.")
-        return SKIP_EXIT_CODE
+        return SKIP_EXIT_CODE, None, None
     if len(status) != 2 or status[0] != "ran" or not status[1].isdigit():
         print(f"ERROR: bad status file: {status}", file=sys.stderr)
-        return 1
+        return 1, None, None
     pid = int(status[1])
     for path in paths:
         try:
             events = load_events(path)
         except BadTrace as error:
             print(f"ERROR: {path}: {error}", file=sys.stderr)
-            return 1
+            return 1, None, None
         if any(e.get("pid") == pid for e in events):
             if any(e.get("pid") not in (pid, None) for e in events):
                 print(f"ERROR: {path} mixes pids", file=sys.stderr)
-                return 1
-            return 0 if check_trace(path, min_launches, counters, events) else 1
+                return 1, None, None
+            return None, path, events
     print(f"ERROR: the workload ran as pid {pid} but wrote no trace", file=sys.stderr)
-    return 1
+    return 1, None, None
+
+
+def check_run(status_path, paths, min_launches, counters):
+    code, path, events = run_trace(status_path, paths)
+    if code is not None:
+        return code
+    return 0 if check_trace(path, min_launches, counters, events) else 1
 
 
 def main():
