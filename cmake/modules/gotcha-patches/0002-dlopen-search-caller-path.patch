@@ -1,0 +1,61 @@
+diff --git a/src/gotcha_dl.c b/src/gotcha_dl.c
+index b7c09cd..cdfbb34 100644
+--- a/src/gotcha_dl.c
++++ b/src/gotcha_dl.c
+@@ -136,12 +136,55 @@ static int per_binding(hash_key_t key, hash_data_t data,
+   return 0;
+ }
+ 
++/*
++ * glibc searches for a bare library name with the RPATH and RUNPATH of the
++ * object that calls dlopen, which is this wrapper, not the application. Search
++ * the caller's own path list (dlinfo gives it in glibc's order) first.
++ */
++static void *dlopen_from_caller(void *(*orig_dlopen)(const char *, int),
++                                const char *filename, int flags,
++                                const void *caller) {
++  Dl_info info;
++  struct link_map *map = NULL;
++  Dl_serinfo size;
++  Dl_serinfo *paths = NULL;
++  void *handle = NULL;
++  size_t name_len = 0;
++  if (filename == NULL || gotcha_strstr(filename, "/") != NULL) return NULL;
++  handle = orig_dlopen(filename, flags | RTLD_NOLOAD);
++  if (handle != NULL) return handle;
++  if (!dladdr1(caller, &info, (void **)&map, RTLD_DL_LINKMAP) || map == NULL)
++    return NULL;
++  if (dlinfo(map, RTLD_DI_SERINFOSIZE, &size) != 0) return NULL;
++  paths = (Dl_serinfo *)gotcha_malloc(size.dls_size);
++  if (paths == NULL) return NULL;
++  gotcha_memcpy(paths, &size, sizeof(size));
++  name_len = gotcha_strlen(filename);
++  if (dlinfo(map, RTLD_DI_SERINFO, paths) == 0) {
++    for (unsigned int i = 0; i < paths->dls_cnt && handle == NULL; ++i) {
++      const char *dir = paths->dls_serpath[i].dls_name;
++      size_t dir_len = gotcha_strlen(dir);
++      char *full = (char *)gotcha_malloc(dir_len + name_len + 2);
++      if (full == NULL) break;
++      gotcha_memcpy(full, dir, dir_len);
++      full[dir_len] = '/';
++      gotcha_memcpy(full + dir_len + 1, filename, name_len + 1);
++      handle = orig_dlopen(full, flags);
++      gotcha_free(full);
++    }
++  }
++  gotcha_free(paths);
++  return handle;
++}
++
+ static void *dlopen_wrapper(const char *filename, int flags) {
+   typeof(&dlopen_wrapper) orig_dlopen = gotcha_get_wrappee(orig_dlopen_handle);
+   void *handle = NULL;
+   debug_printf(1, "User called dlopen(%s, 0x%x)\n", filename,
+                (unsigned int)flags);
+-  handle = orig_dlopen(filename, flags);
++  handle = dlopen_from_caller(orig_dlopen, filename, flags,
++                              __builtin_return_address(0));
++  if (handle == NULL) handle = orig_dlopen(filename, flags);
+ 
+   debug_printf(
+       2, "Searching new dlopened libraries for previously-not-found exports\n");

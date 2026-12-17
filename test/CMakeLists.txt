@@ -668,6 +668,30 @@ df_add_test(check_events_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR
     sysconf open write close)
 set_tests_properties(check_events_${test_name} PROPERTIES DEPENDS ${test_name})
 
+# GOTCHA's dlopen wrapper must search the calling library's RUNPATH
+# (cmake/modules/gotcha-patches): the target is found only through it.
+set(_dlopen_dir ${CMAKE_CURRENT_BINARY_DIR}/dlopen_path)
+add_library(dft_dlopen_target SHARED c/dlopen_path/target.c)
+set_target_properties(dft_dlopen_target PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${_dlopen_dir}/sub)
+add_library(dft_dlopen_caller SHARED c/dlopen_path/caller.c)
+target_link_libraries(dft_dlopen_caller PRIVATE ${CMAKE_DL_LIBS})
+target_link_options(dft_dlopen_caller PRIVATE -Wl,--enable-new-dtags)
+set_target_properties(dft_dlopen_caller PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY ${_dlopen_dir}
+    BUILD_WITH_INSTALL_RPATH OFF
+    BUILD_RPATH "\$ORIGIN/sub")
+add_dependencies(dft_dlopen_caller dft_dlopen_target)
+add_executable(test_dlopen_caller_path c/dlopen_path/main.c)
+target_link_libraries(test_dlopen_caller_path dft_dlopen_caller ${CMAKE_DL_LIBS})
+set_target_properties(test_dlopen_caller_path PROPERTIES BUILD_WITH_INSTALL_RPATH OFF)
+add_dependencies(test_dlopen_caller_path ${PROJECT_NAME}_preload_dbg)
+set(test_name test_dlopen_caller_path)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_dlopen_caller_path)
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT LD_PRELOAD=${DFTRACER_TEST_PRELOAD_DIR}libdftracer_preload_dbg.so)
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=PRELOAD)
+set_tests_properties(${test_name} PROPERTIES TIMEOUT 60)
+
 set(test_name test_cpp_basic_app_only)
 df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_cpp ${CMAKE_CURRENT_BINARY_DIR}/data 1)
 set_common_properties(${test_name})

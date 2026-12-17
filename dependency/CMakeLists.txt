@@ -246,11 +246,34 @@ function(dftracer_add_brahma name prefix args cache_args)
   if(TARGET cpp-logger)
     add_dependencies(${name} cpp-logger)
   endif()
+  if(TARGET gotcha_src)
+    add_dependencies(${name} gotcha_src)
+  endif()
 endfunction()
 
 if(brahma_FOUND)
   message(STATUS "[${PROJECT_NAME}] found brahma already installed")
 else()
+  # brahma builds GOTCHA from this source, with the fixes in
+  # cmake/modules/gotcha-patches that no GOTCHA release has yet. The tag must
+  # match the one brahma pins (dependency/manifest.txt).
+  set(DFTRACER_GOTCHA_GIT_TAG "v1.0.10" CACHE STRING "Tag of GOTCHA that brahma builds")
+  find_package(Git REQUIRED)
+  ExternalProject_Add(
+    gotcha_src
+    PREFIX ${CMAKE_BINARY_DIR}
+    GIT_REPOSITORY https://github.com/LLNL/GOTCHA.git
+    GIT_TAG ${DFTRACER_GOTCHA_GIT_TAG}
+    TIMEOUT 10
+    PATCH_COMMAND ${CMAKE_COMMAND} -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+                  -P ${CMAKE_CURRENT_LIST_DIR}/../cmake/modules/DFTracerGotchaPatch.cmake
+    CONFIGURE_COMMAND ""
+    BUILD_COMMAND ""
+    INSTALL_COMMAND ""
+    LOG_DOWNLOAD ON
+  )
+  ExternalProject_Get_Property(gotcha_src SOURCE_DIR)
+  list(APPEND _brahma_common_args "-DFETCHCONTENT_SOURCE_DIR_GOTCHA=${SOURCE_DIR}")
   if(DFTRACER_BRAHMA_VARIANTS)
     set(_brahma_static "-DBUILD_SHARED_LIBS=OFF")
     dftracer_add_brahma(brahma ${CMAKE_INSTALL_PREFIX}
