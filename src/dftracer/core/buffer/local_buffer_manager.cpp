@@ -23,18 +23,20 @@ template <>
 bool
     dftracer::Singleton<dftracer::LocalBufferManager>::stop_creating_instances =
         false;
+
+#ifdef DFTRACER_DEBUG
+// Test seam of the debug libraries: each append calls it with the thread's
+// buffer lock held, so test_signal_teardown can land SIGTERM inside the lock.
+extern "C" {
+void (*dftracer_test_append_hook)(void) = nullptr;
+}
+#endif
+
 namespace dftracer {
 
 namespace {
 
 std::atomic<LocalBufferManager*> fork_owner{nullptr};
-
-#ifdef DFTRACER_DEBUG
-// Test hook (debug builds only): DFTRACER_TEST_APPEND_HOLD_US, read once in
-// initialize(), holds a thread's buffer lock that long in each append, so
-// test_signal_teardown_locked lands a signal inside it.
-std::atomic<unsigned> test_append_hold_us{0};
-#endif
 
 constexpr size_t kMaxThreadChunk = 1024 * 1024;
 // Blocks waiting for the writer before a full thread compresses its own.
@@ -497,9 +499,7 @@ bool LocalBufferManager::append(RecordKind kind, Fill fill) {
       tb->encoder.reset();
     }
 #ifdef DFTRACER_DEBUG
-    const unsigned hold_us =
-        test_append_hold_us.load(std::memory_order_relaxed);
-    if (hold_us != 0) usleep(hold_us);
+    if (dftracer_test_append_hook != nullptr) dftracer_test_append_hook();
 #endif
     char* at = tb->data + tb->pos;
     const size_t size = fill(at + kRecordHead, *tb);
@@ -513,20 +513,6 @@ bool LocalBufferManager::append(RecordKind kind, Fill fill) {
   }
   submit(tb);
   return true;
-}
-
-template <class Encode>
-bool LocalBufferManager::append_ring_event(Encode encode, bool& logged) {
-  bool fits = true;
-  logged = append(RecordKind::EVENT, [&](char* out, ThreadBuffer&) -> size_t {
-    thread_local std::vector<uint8_t> overflow;
-    ipc::ByteWriter w(reinterpret_cast<uint8_t*>(out),
-                      DFTRACER_SERIALIZATION_EVENT_MAX, overflow);
-    encode(w);
-    fits = !w.moved();
-    return fits ? w.size() : 0;
-  });
-  return fits;
 }
 
 template <class Serialize>
@@ -573,12 +559,6 @@ int LocalBufferManager::initialize(const char* filename,
   this->compressor->initialize(this->config->write_buffer_size);
   this->serializer->initialize(buffer, hostname_hash);
   fork_owner.store(this, std::memory_order_release);
-#ifdef DFTRACER_DEBUG
-  const char* hold = getenv("DFTRACER_TEST_APPEND_HOLD_US");
-  test_append_hold_us.store(
-      hold != nullptr ? static_cast<unsigned>(strtoul(hold, nullptr, 10)) : 0u,
-      std::memory_order_relaxed);
-#endif
   // Everything this object needs (config, buffer, compressor, serializer) is
   // now wired. Only from here is it safe for an asynchronous producer to log.
   ready.store(true, std::memory_order_release);
@@ -651,19 +631,25 @@ bool LocalBufferManager::log_data_event(
       event_flags(type) | (args != nullptr ? SHM_EVENT_HAS_METADATA : 0));
   if (compact::Encoder::bound(event_name, category, args) >
       DFTRACER_SERIALIZATION_EVENT_MAX) {
-    const auto encode = [&](ipc::ByteWriter& w) {
-      ipc::encode_event_entries(w, index, event_name, category, type,
-                                start_time, duration, args, process_id, tid,
-                                flags);
-    };
-    bool logged = false;
-    if (append_ring_event(encode, logged)) return logged;
+    // A record that does not fit moves into `spill` and is dropped from the
+    // buffer; it then goes in as a line, decoded from the bytes in `spill`.
+    thread_local std::vector<uint8_t> spill;
+    size_t spilled = 0;
+    const bool logged =
+        append(RecordKind::EVENT, [&](char* out, ThreadBuffer&) -> size_t {
+          ipc::ByteWriter w(reinterpret_cast<uint8_t*>(out),
+                            DFTRACER_SERIALIZATION_EVENT_MAX, spill);
+          ipc::encode_event_entries(w, index, event_name, category, type,
+                                    start_time, duration, args, process_id, tid,
+                                    flags);
+          if (!w.moved()) return w.size();
+          spilled = w.size();
+          return 0;
+        });
+    if (spilled == 0) return logged;
     // Too long for one record: the line, cut at the line limit.
-    thread_local std::vector<uint8_t> encoded;
     thread_local ipc::DecodedEvent event;
-    ipc::ByteWriter w(encoded);
-    encode(w);
-    if (!ipc::decode_event(encoded.data(), encoded.size(), event)) return false;
+    if (!ipc::decode_event(spill.data(), spilled, event)) return false;
     return log_line(
         [&](char* out) { return this->serializer->data(out, event); });
   }

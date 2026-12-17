@@ -505,6 +505,26 @@ set_tests_properties(${test_name} PROPERTIES TIMEOUT 300)
 # Its event count depends on timing, so its twin checks only that it finishes.
 set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
 
+add_executable(test_long_event c/test_long_event.c)
+target_link_libraries(test_long_event ${PROJECT_NAME}_core_dbg)
+add_dependencies(test_long_event ${PROJECT_NAME}_core_dbg)
+set(test_name test_long_event)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/${test_name})
+# No pc_ twin: it needs every line to be JSON, and the cut line is not
+# (Line::raw cuts at a byte limit).
+get_property(_names GLOBAL PROPERTY DFTRACER_TEST_NAMES)
+list(REMOVE_ITEM _names ${test_name})
+set_property(GLOBAL PROPERTY DFTRACER_TEST_NAMES ${_names})
+set_common_properties(${test_name})
+set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
+df_add_test(check_events_${test_name} ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/check_events_present.sh
+    ${CMAKE_CURRENT_BINARY_DIR}/${test_name}* LONG_EVENT=1 AFTER_LONG=5)
+set_tests_properties(check_events_${test_name} PROPERTIES DEPENDS ${test_name})
+# The arg is kept up to the cut, not dropped.
+df_add_test(check_long_arg_${test_name} ${BASH_PROGRAM} -c
+    "zcat -f \"$(ls -t ${CMAKE_CURRENT_BINARY_DIR}/${test_name}-*.pfw* | head -1)\" | grep -Eq 'z{16000}'")
+set_tests_properties(check_long_arg_${test_name} PROPERTIES DEPENDS ${test_name})
+
 # SIGTERM on a thread that logs: the trace is written and the process ends.
 add_executable(test_signal_teardown c/test_signal_teardown.c)
 target_link_libraries(test_signal_teardown ${PROJECT_NAME}_core_dbg pthread)
@@ -529,14 +549,11 @@ set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTIO
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
 set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
 set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
-# Each event holds its thread's buffer lock for 1 ms (a debug build hook), so
-# SIGTERM lands while a thread holds it.
 set(test_name test_signal_teardown_locked)
-df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_signal_teardown)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_signal_teardown --hold-lock)
 set_common_properties(${test_name})
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_INIT=FUNCTION)
 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_BIND_SIGNALS=1)
-set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT DFTRACER_TEST_APPEND_HOLD_US=1000)
 set_tests_properties(${test_name} PROPERTIES TIMEOUT 900)
 set_property(GLOBAL APPEND PROPERTY DFTRACER_PC_TWIN_NO_COMPARE ${test_name})
 
@@ -1821,6 +1838,10 @@ df_add_test(check_core_isolation bash ${CMAKE_CURRENT_SOURCE_DIR}/check_core_iso
 add_test(NAME check_compose
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/check_compose.sh
     ${CMAKE_BINARY_DIR} $<TARGET_FILE:${PROJECT_NAME}_core> ${CMAKE_CURRENT_BINARY_DIR}/compose)
+# The build's compilers: CMake would try CC first, and on a Cray machine that
+# wrapper links libraries of its own into the composed library.
+set_tests_properties(check_compose PROPERTIES
+    ENVIRONMENT "CC=${CMAKE_C_COMPILER};CXX=${CMAKE_CXX_COMPILER}")
 # dftracer_service finds Variorum when it starts (see check_variorum_runtime.sh).
 if(TARGET ${PROJECT_NAME}_service)
     add_library(dftracer_test_variorum_08 SHARED variorum/variorum_stub.c)

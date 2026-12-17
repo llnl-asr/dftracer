@@ -13,7 +13,9 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ARENA_SIZE (256UL << 20)
+/* free never gives memory back, and rocprofiler-sdk reads libamd_comgr (about
+ * 150 MB) at start-up, so 256 MB runs out on ROCm 6.3 to 7.2.0. */
+#define ARENA_SIZE (1024UL << 20)
 #define MIN_ALIGN 16
 
 static char arena[ARENA_SIZE] __attribute__((aligned(4096)));

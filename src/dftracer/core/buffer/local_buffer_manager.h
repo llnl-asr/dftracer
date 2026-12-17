@@ -146,11 +146,6 @@ class LocalBufferManager : public BufferManager {
   // it. True when the record is in the buffer.
   template <class Fill>
   bool append(RecordKind kind, Fill fill);
-  // Appends an EVENT record that `encode(ByteWriter&)` writes; false when it
-  // does not fit one record, which is then dropped. `logged` says whether
-  // the buffer took it.
-  template <class Encode>
-  bool append_ring_event(Encode encode, bool& logged);
   uint8_t event_flags(TraceEventType type) const {
     return static_cast<uint8_t>(
         include_metadata_flag |
