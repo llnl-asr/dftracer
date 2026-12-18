@@ -46,6 +46,11 @@ add_executable(test_variorum test_variorum.cpp)
 target_link_libraries(test_variorum ${PROJECT_NAME}_core_dbg ${PROJECT_NAME}_service_telemetry_dbg yaml-cpp)
 add_dependencies(test_variorum ${PROJECT_NAME}_core_dbg ${PROJECT_NAME}_service_telemetry_dbg)
 
+# Test GPU temperature from a fake amdgpu hwmon sysfs tree
+add_executable(test_gpu_thermal test_gpu_thermal.cpp)
+target_link_libraries(test_gpu_thermal ${PROJECT_NAME}_core_dbg ${PROJECT_NAME}_service_telemetry_dbg)
+add_dependencies(test_gpu_thermal ${PROJECT_NAME}_core_dbg ${PROJECT_NAME}_service_telemetry_dbg)
+
 # Test aggregated key hash
 add_executable(test_aggregated_key_hash test_aggregated_key_hash.cpp)
 target_link_libraries(test_aggregated_key_hash ${PROJECT_NAME}_core_dbg pthread)
@@ -76,6 +81,18 @@ add_dependencies(test_compact_event ${PROJECT_NAME}_core_dbg)
 add_executable(test_gzip_compression test_gzip_compression.cpp)
 target_link_libraries(test_gzip_compression ${PROJECT_NAME}_core_dbg)
 add_dependencies(test_gzip_compression ${PROJECT_NAME}_core_dbg)
+
+add_executable(test_stdio_writer test_stdio_writer.cpp)
+target_link_libraries(test_stdio_writer ${PROJECT_NAME}_core_dbg pthread)
+add_dependencies(test_stdio_writer ${PROJECT_NAME}_core_dbg)
+
+add_executable(test_event_loop_signals test_event_loop_signals.cpp)
+target_link_libraries(test_event_loop_signals ${PROJECT_NAME}_core_dbg pthread)
+add_dependencies(test_event_loop_signals ${PROJECT_NAME}_core_dbg)
+
+add_executable(test_logger_hash test_logger_hash.cpp)
+target_link_libraries(test_logger_hash ${PROJECT_NAME}_core_dbg)
+add_dependencies(test_logger_hash ${PROJECT_NAME}_core_dbg)
 
 # Test the shared-memory event ring (core/ipc, header-only). rt: shm_open lives
 # in librt before glibc 2.34.
@@ -137,6 +154,10 @@ set(test_name unit_test_variorum)
 df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_variorum)
 set_common_properties(${test_name})
 
+set(test_name unit_test_gpu_thermal)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_gpu_thermal)
+set_common_properties(${test_name})
+
 set(test_name unit_test_aggregated_key_hash)
 df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_aggregated_key_hash)
 set_common_properties(${test_name})
@@ -171,6 +192,18 @@ set_common_properties(${test_name})
 
 set(test_name unit_test_gzip_compression)
 df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_gzip_compression)
+set_common_properties(${test_name})
+
+set(test_name unit_test_stdio_writer)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_stdio_writer)
+set_common_properties(${test_name})
+
+set(test_name unit_test_event_loop_signals)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_event_loop_signals)
+set_common_properties(${test_name})
+
+set(test_name unit_test_logger_hash)
+df_add_test(${test_name} ${CMAKE_BINARY_DIR}/bin/test_logger_hash)
 set_common_properties(${test_name})
 
 # Existing mmap test

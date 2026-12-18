@@ -1199,6 +1199,7 @@ else()
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/utils/posix_bypass.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/utils/stdio_bypass.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/utils/file_handle_table.h
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/utils/fork_hooks.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/utils/utils.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/utils/md5.h
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/core/finstrument/functions.h
@@ -1420,6 +1421,7 @@ else()
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/service/telemetry/network_collector.cpp
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/service/telemetry/omnistat_collector.cpp
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/service/telemetry/variorum_collector.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/service/telemetry/gpu_thermal_collector.cpp
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/dftracer/service/telemetry/telemetry_factory.cpp)
 
         add_library(${PROJECT_NAME}_service_telemetry STATIC ${DFTRACER_SERVICE_TELEMETRY_SRC})

@@ -41,6 +41,7 @@ void test_c_function_tracing() {
   /* Test more metadata variations */
   DFTRACER_C_FUNCTION_UPDATE_INT("buffer_size", 4096);
   DFTRACER_C_FUNCTION_UPDATE_STR("status", "running");
+  DFTRACER_C_FUNCTION_UPDATE_STR_COPY("copied", "copied_value");
 
   sleep_ms(1);
 
@@ -56,6 +57,7 @@ void test_c_function_tracing_typed() {
   DFTRACER_C_FUNCTION_UPDATE_STR_TYPE("typed_string", "typed_value", 0);
   DFTRACER_C_FUNCTION_UPDATE_INT_TYPE("priority", 5, 1);
   DFTRACER_C_FUNCTION_UPDATE_STR_TYPE("category", "test", 1);
+  DFTRACER_C_FUNCTION_UPDATE_STR_COPY_TYPE("copied_typed", "copied_value", 0);
 
   sleep_ms(1);
 
@@ -71,6 +73,7 @@ void test_c_region_tracing() {
   DFTRACER_C_REGION_UPDATE_STR(C_REGION_1, "region_name", "first_region");
   DFTRACER_C_REGION_UPDATE_INT(C_REGION_1, "size", 1024);
   DFTRACER_C_REGION_UPDATE_STR(C_REGION_1, "operation", "read");
+  DFTRACER_C_REGION_UPDATE_STR_COPY(C_REGION_1, "copied", "read");
   sleep_ms(1);
   DFTRACER_C_REGION_END(C_REGION_1);
 
@@ -106,6 +109,7 @@ void test_c_region_tracing_typed() {
   DFTRACER_C_REGION_UPDATE_STR_TYPE(C_REGION_TYPED, "type", "typed_region", 0);
   DFTRACER_C_REGION_UPDATE_INT_TYPE(C_REGION_TYPED, "version", 2, 1);
   DFTRACER_C_REGION_UPDATE_STR_TYPE(C_REGION_TYPED, "mode", "advanced", 1);
+  DFTRACER_C_REGION_UPDATE_STR_COPY_TYPE(C_REGION_TYPED, "copied", "typed", 1);
   sleep_ms(1);
   DFTRACER_C_REGION_END(C_REGION_TYPED);
 
@@ -120,6 +124,8 @@ void test_c_timed_region() {
   struct DFTracerData* data =
       initialize_typed_region_at("timed_region", &r_type, now - 100);
   update_metadata_string(data, "source", "samples");
+  update_metadata_string_copy(data, "copied", "samples");
+  update_metadata_string_copy_type(data, "copied_typed", NULL, 0);
   finalize_region_at(data, now - 40);
 }
 

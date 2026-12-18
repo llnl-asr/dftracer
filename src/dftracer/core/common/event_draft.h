@@ -27,9 +27,12 @@ namespace dftracer {
  * copied into the draft.
  *
  * set() follows Metadata::insert_or_assign: a key set again is replaced, and
- * a value of a type Metadata does not store removes the key. Args whose ring
- * form (write_wire()) would pass DFTRACER_SERIALIZATION_EVENT_MAX bytes are
- * dropped.
+ * a value of a type Metadata does not store removes the key. Args of any
+ * size and count are kept. A key of kLongKey bytes or more and a string of
+ * kLongValue bytes or more do not fit the entry's length fields: the arena
+ * holds their size_t length just before their bytes. Such a draft is far
+ * past DFTRACER_SERIALIZATION_EVENT_MAX, so it never takes the ring or the
+ * compact form, which read only the short fields.
  */
 class EventDraft {
  public:
@@ -47,33 +50,41 @@ class EventDraft {
       return static_cast<MetadataType>((head >> 8) & 0xff);
     }
     uint16_t key_len() const { return static_cast<uint16_t>(head >> 16); }
-    std::string_view key_view() const { return {key, key_len()}; }
+    size_t key_size() const {
+      const size_t n = key_len();
+      return __builtin_expect(n == kLongKey, 0) ? long_size(key) : n;
+    }
+    std::string_view key_view() const { return {key, key_size()}; }
+    size_t value_size() const {
+      return __builtin_expect(value_len == kLongValue, 0) ? long_size(str)
+                                                          : value_len;
+    }
+    std::string_view value_view() const { return {str, value_size()}; }
     bool is_string() const {
       return tag() == SHM_VALUE_STRING || tag() == SHM_VALUE_RAW_JSON;
     }
   };
+
+  /** Length fields at these values mean the length is in the arena. */
+  static constexpr size_t kLongKey = 0xffff;
+  static constexpr size_t kLongValue = 0xffffffff;
 
   EventDraft() = default;
   EventDraft(const EventDraft& other) { *this = other; }
   EventDraft& operator=(const EventDraft& other) {
     if (this == &other) return *this;
     reset();
-    for (uint16_t i = 0; i < other.count_; ++i) {
+    for (uint32_t i = 0; i < other.count_; ++i) {
       const Entry& e = other.entries_[i];
       const bool copy_key =
           !(e.key < other.arena_ || e.key >= other.arena_ + other.arena_cap_);
-      Entry* n = add(e.key_view(), copy_key, e.tag(), e.mtype(),
-                     e.is_string() ? 4 + e.value_len : 8,
-                     e.is_string() ? e.value_len : 0);
-      if (n == nullptr) continue;
       if (e.is_string()) {
-        char* at = arena_ + used_;
-        if (e.value_len != 0) std::memcpy(at, e.str, e.value_len);
-        used_ += e.value_len;
-        n->str = at;
-        n->value_len = e.value_len;
+        const std::string_view v = e.value_view();
+        put_string(e.key_view(), copy_key, e.tag(), e.mtype(), v.data(),
+                   v.size());
       } else {
-        n->bits = e.bits;
+        Entry* n = add(e.key_view(), copy_key, e.tag(), e.mtype(), 8, 0);
+        if (n != nullptr) n->bits = e.bits;
       }
     }
     seen_ = other.seen_;
@@ -92,7 +103,7 @@ class EventDraft {
     shaped_ = true;
     site_ = nullptr;
   }
-  uint16_t count() const { return count_; }
+  uint32_t count() const { return count_; }
   const Entry* entries() const { return entries_; }
   /** Bytes write_wire() writes. */
   size_t size() const { return size_; }
@@ -104,7 +115,7 @@ class EventDraft {
    */
   template <typename W>
   void write_wire(W& w) const {
-    for (uint16_t i = 0; i < count_; ++i) {
+    for (uint32_t i = 0; i < count_; ++i) {
       const Entry& e = entries_[i];
       uint8_t head[4];
       head[0] = static_cast<uint8_t>(e.tag());
@@ -213,7 +224,7 @@ class EventDraft {
   }
   /** Bytes write_wire() writes for `e`. */
   static size_t wire_size(const Entry& e) {
-    return 4 + e.key_len() + (e.is_string() ? 4 + e.value_len : 8);
+    return 4 + e.key_size() + (e.is_string() ? 4 + e.value_size() : 8);
   }
   /** Every entry of `metadata`, in its order. */
   void set_all(const Metadata& metadata) {
@@ -228,13 +239,13 @@ class EventDraft {
                                             V&& value, MetadataType type) {
     using D = std::decay_t<V>;
     const uint64_t bit = key_bit(key);
-    uint16_t slot = kNoSlot;
+    uint32_t slot = kNoSlot;
     if (__builtin_expect((seen_ & bit) != 0, 0)) {
       slot = remove(key);
       if (slot != kNoSlot) shaped_ = false;
     }
     seen_ |= bit;
-    const uint16_t last = count_;
+    const uint32_t last = count_;
     if constexpr (detail::is_metadata_value_v<D>) {
       if constexpr (std::is_same_v<D, MetadataValue>) {
         std::visit([&](const auto& v) { put(key, copy_key, v, type); }, value);
@@ -250,9 +261,8 @@ class EventDraft {
   // On the stack of each interceptor; enough for the args of almost every
   // call, so the heap is used only past it.
   static constexpr size_t kInlineBytes = 256;
-  static constexpr uint16_t kInlineEntries = kShapeKeys;
-  static constexpr size_t kMaxBytes = DFTRACER_SERIALIZATION_EVENT_MAX;
-  static constexpr uint16_t kNoSlot = 0xffff;
+  static constexpr uint32_t kInlineEntries = kShapeKeys;
+  static constexpr uint32_t kNoSlot = 0xffffffff;
   struct StringWriter {
     std::string& out;
     void raw(std::string_view s) { out.append(s.data(), s.size()); }
@@ -260,9 +270,8 @@ class EventDraft {
     void i64(int64_t v) { out += std::to_string(v); }
     void u64(uint64_t v) { out += std::to_string(v); }
     void f64(double v) {
-      char tmp[32];
-      const int n = std::snprintf(tmp, sizeof(tmp), "%g", v);
-      if (n > 0) out.append(tmp, static_cast<size_t>(n));
+      char tmp[line_format::kDoubleChars];
+      out.append(tmp, line_format::format_double(tmp, v));
     }
   };
 
@@ -281,8 +290,8 @@ class EventDraft {
 
   // Drops the entry of `key`; returns its position, so a replacement keeps
   // the position Metadata::insert_or_assign keeps.
-  __attribute__((noinline)) uint16_t remove(std::string_view key) {
-    for (uint16_t i = 0; i < count_; ++i) {
+  __attribute__((noinline)) uint32_t remove(std::string_view key) {
+    for (uint32_t i = 0; i < count_; ++i) {
       if (entries_[i].key_view() == key) {
         size_ -= wire_size(entries_[i]);
         std::memmove(entries_ + i, entries_ + i + 1,
@@ -295,33 +304,29 @@ class EventDraft {
   }
 
   // Moves the newest entry to position `at`.
-  __attribute__((noinline)) void move_last_to(uint16_t at) {
+  __attribute__((noinline)) void move_last_to(uint32_t at) {
     std::rotate(entries_ + at, entries_ + count_ - 1, entries_ + count_);
   }
 
   // A new entry whose ring form takes `wire` bytes and that copies
-  // `copy_bytes` into the arena; null when it is dropped.
+  // `copy_bytes` into the arena; null only when memory runs out.
   __attribute__((always_inline)) Entry* add(std::string_view key, bool copy_key,
                                             ShmValueTag tag, MetadataType type,
                                             size_t wire, size_t copy_bytes) {
-    const uint16_t key_len =
-        static_cast<uint16_t>(key.size() > 0xffff ? 0xffff : key.size());
-    wire += 4 + key_len;
-    if (copy_key) copy_bytes += key_len;
-    if (__builtin_expect(size_ + wire > kMaxBytes ||
-                             used_ + copy_bytes > arena_cap_ ||
-                             count_ == entries_cap_,
-                         0) &&
-        !make_room(wire, copy_bytes))
+    const bool long_key = __builtin_expect(key.size() >= kLongKey, 0);
+    wire += 4 + key.size();
+    if (copy_key || long_key)
+      copy_bytes += key.size() + (long_key ? sizeof(size_t) : 0);
+    if (__builtin_expect(
+            used_ + copy_bytes > arena_cap_ || count_ == entries_cap_, 0) &&
+        !make_room(copy_bytes))
       return nullptr;
     Entry& e = entries_[count_++];
-    e.head = head_of(tag, type, key_len);
+    e.head = head_of(tag, type,
+                     static_cast<uint16_t>(long_key ? kLongKey : key.size()));
     e.value_len = 0;
-    if (copy_key) {
-      char* at = arena_ + used_;
-      std::memcpy(at, key.data(), key_len);
-      used_ += key_len;
-      e.key = at;
+    if (copy_key || long_key) {
+      e.key = copy_long(key.data(), key.size(), long_key);
     } else {
       e.key = key.data();
     }
@@ -330,24 +335,45 @@ class EventDraft {
     return &e;
   }
 
-  __attribute__((noinline)) bool make_room(size_t wire, size_t copy_bytes) {
-    if (size_ + wire > kMaxBytes || used_ + copy_bytes > kMaxBytes) {
-      DFTRACER_LOG_WARN("EventDraft: args over %zu bytes, arg dropped",
-                        kMaxBytes);
-      return false;
+  // `n` bytes of `s` into the arena, after their length when `long_len`.
+  char* copy_long(const char* s, size_t n, bool long_len) {
+    char* at = arena_ + used_;
+    if (long_len) {
+      std::memcpy(at, &n, sizeof(n));
+      at += sizeof(n);
+      used_ += sizeof(n);
     }
+    if (n != 0) std::memcpy(at, s, n);
+    used_ += n;
+    return at;
+  }
+
+  static size_t long_size(const char* bytes) {
+    size_t n;
+    std::memcpy(&n, bytes - sizeof(n), sizeof(n));
+    return n;
+  }
+
+  __attribute__((noinline)) bool make_room(size_t copy_bytes) {
     if (count_ == entries_cap_) {
-      const uint16_t cap = static_cast<uint16_t>(entries_cap_ * 2);
-      std::unique_ptr<Entry[]> heap(new Entry[cap]);
+      const uint32_t cap = entries_cap_ * 2;
+      std::unique_ptr<Entry[]> heap(new (std::nothrow) Entry[cap]);
+      if (heap == nullptr) {
+        DFTRACER_LOG_LOSS("EventDraft: no memory for %u args, arg lost", cap);
+        return false;
+      }
       std::memcpy(heap.get(), entries_, count_ * sizeof(Entry));
       heap_entries_ = std::move(heap);
       entries_ = heap_entries_.get();
       entries_cap_ = cap;
     }
     if (used_ + copy_bytes > arena_cap_) {
-      const size_t cap =
-          std::min(kMaxBytes, std::max(used_ + copy_bytes, arena_cap_ * 2));
-      std::unique_ptr<char[]> heap(new char[cap]);
+      const size_t cap = std::max(used_ + copy_bytes, arena_cap_ * 2);
+      std::unique_ptr<char[]> heap(new (std::nothrow) char[cap]);
+      if (heap == nullptr) {
+        DFTRACER_LOG_LOSS("EventDraft: no memory for %zu bytes, arg lost", cap);
+        return false;
+      }
       if (used_ != 0) std::memcpy(heap.get(), arena_, used_);
       const char* old = arena_;
       const size_t old_cap = arena_cap_;
@@ -355,7 +381,7 @@ class EventDraft {
       arena_ = heap_arena_.get();
       arena_cap_ = cap;
       // Copied keys and strings point into the arena; move them with it.
-      for (uint16_t i = 0; i < count_; ++i) {
+      for (uint32_t i = 0; i < count_; ++i) {
         Entry& e = entries_[i];
         if (e.key >= old && e.key < old + old_cap)
           e.key = arena_ + (e.key - old);
@@ -370,13 +396,12 @@ class EventDraft {
                                                  bool copy_key, ShmValueTag tag,
                                                  MetadataType type,
                                                  const char* s, size_t n) {
-    Entry* e = add(key, copy_key, tag, type, sizeof(uint32_t) + n, n);
+    const bool long_value = __builtin_expect(n >= kLongValue, 0);
+    Entry* e = add(key, copy_key, tag, type, sizeof(uint32_t) + n,
+                   n + (long_value ? sizeof(size_t) : 0));
     if (e == nullptr) return;
-    char* at = arena_ + used_;
-    if (n != 0) std::memcpy(at, s, n);
-    used_ += n;
-    e->str = at;
-    e->value_len = static_cast<uint32_t>(n);
+    e->str = copy_long(s, n, long_value);
+    e->value_len = static_cast<uint32_t>(long_value ? kLongValue : n);
   }
 
   template <typename T>
@@ -429,13 +454,13 @@ class EventDraft {
   char inline_arena_[kInlineBytes];
   Entry* entries_ = inline_entries_;
   char* arena_ = inline_arena_;
-  uint16_t entries_cap_ = kInlineEntries;
+  uint32_t entries_cap_ = kInlineEntries;
   size_t arena_cap_ = kInlineBytes;
   std::unique_ptr<Entry[]> heap_entries_;
   std::unique_ptr<char[]> heap_arena_;
   size_t size_ = 0;
   size_t used_ = 0;
-  uint16_t count_ = 0;
+  uint32_t count_ = 0;
   // A bit per key hash; a key whose bit is clear was never set, so set()
   // skips the search for it.
   uint64_t seen_ = 0;

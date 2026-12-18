@@ -101,6 +101,13 @@ void check_data() {
       n = js.data(out, decoded);
       check_line("compact data", golden::normalized(std::string(out, n)),
                  golden::kData[include][i]);
+      // The writer of an event too big for either codec reads the draft.
+      EventDraft draft = draft_of(e);
+      const EventDraft* args = e.has_metadata ? &draft : nullptr;
+      n = js.data(out, golden::kIndex, e.name, e.category, e.type, e.ts, e.dur,
+                  args, golden::kPid, e.tid, flags_of(include, args), nullptr);
+      check_line("draft data", golden::normalized(std::string(out, n)),
+                 golden::kData[include][i]);
     }
   }
   std::cout << "data lines match the golden lines" << std::endl;

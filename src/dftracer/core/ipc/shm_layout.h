@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 namespace dftracer {
 namespace ipc {
@@ -213,7 +214,7 @@ class RingView {
 
   /**
    * Tells the service about spill file `path`. False if the path is too long
-   * or every slot is taken; the HELLO record is then the only announcement.
+   * or every slot is taken. The producer then writes a spill_entry().
    */
   bool announce_spill(const char* path, size_t length) const {
     if (length == 0 || length >= DFT_SHM_SPILL_PATH) return false;
@@ -224,6 +225,13 @@ class RingView {
     slot.path[length] = '\0';
     slot.length.store(static_cast<uint32_t>(length), std::memory_order_release);
     return true;
+  }
+
+  /** Node-local overflow entry for this service instance. */
+  std::string spill_entry(uint32_t index) const {
+    return "/dev/shm/dftracer-spill-" + std::to_string(header_->service_pid) +
+           "-" + std::to_string(header_->service_start_time) + "-" +
+           std::to_string(index);
   }
 
   /** Calls f(path, length) for every spill file announced so far. */

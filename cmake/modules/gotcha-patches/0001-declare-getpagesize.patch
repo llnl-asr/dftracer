@@ -1,0 +1,12 @@
+diff --git a/src/libc_wrappers.h b/src/libc_wrappers.h
+index 535af2c..83e0b35 100644
+--- a/src/libc_wrappers.h
++++ b/src/libc_wrappers.h
+@@ -39,6 +39,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+ #define gotcha_strcmp strcmp
+ #define gotcha_getenv getenv
+ #define gotcha_getpid getpid
++extern int getpagesize(void);
+ #define gotcha_getpagesize getpagesize
+ #define gotcha_open open
+ #define gotcha_mmap mmap

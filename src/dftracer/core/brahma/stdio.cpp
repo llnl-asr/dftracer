@@ -4,7 +4,10 @@
 #include <cpp-logger/logger.h>
 #include <dftracer/core/brahma/stdio.h>
 #include <dftracer/core/df_logger.h>
+#include <dftracer/core/utils/fork_hooks.h>
 #include <dftracer/core/utils/stdio_bypass.h>
+
+#include <atomic>
 
 static ConstEventNameType CATEGORY = "STDIO";
 static constexpr TraceEventType TRACE_TYPE = TraceEventType::TRACE_TYPE_LIBC_IO;
@@ -12,6 +15,18 @@ static constexpr TraceEventType TRACE_TYPE = TraceEventType::TRACE_TYPE_LIBC_IO;
 std::shared_ptr<brahma::STDIODFTracer> brahma::STDIODFTracer::instance =
     nullptr;
 bool brahma::STDIODFTracer::stop_trace = false;
+
+namespace {
+std::atomic<dftracer::FileHandleTable*> fork_table{nullptr};
+
+__attribute__((constructor)) void register_stdio_fork_handlers() {
+  dftracer::register_fork_hooks<dftracer::FileHandleTable, fork_table>();
+}
+}  // namespace
+
+void brahma::STDIODFTracer::set_fork_table(dftracer::FileHandleTable* table) {
+  fork_table.store(table, std::memory_order_release);
+}
 
 FILE* brahma::STDIODFTracer::fopen64(const char* path, const char* mode) {
   BRAHMA_MAP_OR_FAIL(fopen64);

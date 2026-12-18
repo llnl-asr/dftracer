@@ -411,6 +411,36 @@ void test_aggregator_mt_keys() {
   std::cout << "✓ Aggregator MT_KEY test passed\n" << std::endl;
 }
 
+// A row longer than one record (a key string of 20 KB) comes out whole, and
+// the rows around it stay in order.
+void test_aggregator_long_row() {
+  std::cout << "=== Test: Aggregator Long Row ===\n" << std::endl;
+
+  Aggregator aggregator(make_config("FULL", "1000"));
+  AggFeed feed;
+  const std::string fhash(20000, 'f');
+  EventDraft args;
+  args.set("fhash", fhash, MetadataType::MT_KEY);
+  args.set("size", static_cast<int64_t>(8), MetadataType::MT_VALUE);
+  aggregator.aggregate(feed.make("posix", "read", 9000000, 10, 7, args));
+  aggregator.aggregate(feed.make("posix", "read", 9000001, 30, 7, args));
+  EventDraft small;
+  small.set("size", static_cast<int64_t>(1), MetadataType::MT_VALUE);
+  aggregator.aggregate(feed.make("posix", "write", 9000002, 5, 7, small));
+
+  const auto lines = drain(aggregator, true);
+  DFT_CHECK(lines.size() == 2);
+  const auto& big = row(lines, {"\"name\":\"read\""});
+  DFT_CHECK(big.size() > DFTRACER_SERIALIZATION_EVENT_MAX);
+  DFT_CHECK(has(big, "\"fhash\":\"" + fhash + "\""));
+  DFT_CHECK(has(big, "\"dft_cnt\":2") && has(big, "\"size_sum\":16"));
+  DFT_CHECK(big.front() == '{' && big.back() == '}');
+  const auto& write = row(lines, {"\"name\":\"write\""});
+  DFT_CHECK(has(write, "\"dft_cnt\":1"));
+
+  std::cout << "✓ Aggregator long row test passed\n" << std::endl;
+}
+
 int main() {
   std::cout << "\n=== Running Aggregator Unit Tests ===\n" << std::endl;
 
@@ -426,6 +456,7 @@ int main() {
     test_aggregator_finalize();
     test_aggregator_multiple_threads();
     test_aggregator_mt_keys();
+    test_aggregator_long_row();
 
     std::cout << "\n=== All Aggregator Tests Passed ===\n" << std::endl;
     return 0;

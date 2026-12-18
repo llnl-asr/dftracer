@@ -625,18 +625,18 @@ int brahma::POSIXDFTracer::execl(const char* pathname, const char* arg, ...) {
   BRAHMA_MAP_OR_FAIL(execv);
   DFT_LOGGER_START_ALWAYS();
   DFT_LOGGER_UPDATE_HASH(pathname);
-  DFT_LOGGER_UPDATE_HASH(arg);
 
-  std::vector<char*> argv;
-  argv.push_back(const_cast<char*>(arg));
-  va_list args;
-  va_start(args, arg);
-  char* next;
-  while ((next = va_arg(args, char*)) != nullptr) {
-    argv.push_back(next);
+  // Brahma's GOTCHA_MACRO_TYPEDEF_EXECL forwards only one vararg (val) without
+  // a NULL terminator, so reading further would read stack/register garbage.
+  char* val = nullptr;
+  if (arg != nullptr) {
+    va_list args;
+    va_start(args, arg);
+    val = va_arg(args, char*);
+    va_end(args);
   }
-  va_end(args);
-  argv.push_back(nullptr);
+  char* argv[3] = {const_cast<char*>(arg), val, nullptr};
+  record_exec_argv(trace, metadata, argv);
 
   // exec replaces this image and does not return when it succeeds: record
   // the call and write out everything buffered first, or it is lost. A
@@ -645,7 +645,7 @@ int brahma::POSIXDFTracer::execl(const char* pathname, const char* arg, ...) {
   // threads may still be writing to them.
   DFT_LOGGER_END();
   if (!in_vfork_child()) dft_flush();
-  return __real_execv(pathname, argv.data());
+  return __real_execv(pathname, argv);
 }
 
 int brahma::POSIXDFTracer::execlp(const char* pathname, const char* arg, ...) {
@@ -656,18 +656,18 @@ int brahma::POSIXDFTracer::execlp(const char* pathname, const char* arg, ...) {
   BRAHMA_MAP_OR_FAIL(execvp);
   DFT_LOGGER_START_ALWAYS();
   DFT_LOGGER_UPDATE_HASH(pathname);
-  DFT_LOGGER_UPDATE_HASH(arg);
 
-  std::vector<char*> argv;
-  argv.push_back(const_cast<char*>(arg));
-  va_list args;
-  va_start(args, arg);
-  char* next;
-  while ((next = va_arg(args, char*)) != nullptr) {
-    argv.push_back(next);
+  // Brahma's GOTCHA_MACRO_TYPEDEF_EXECL forwards only one vararg (val) without
+  // a NULL terminator, so reading further would read stack/register garbage.
+  char* val = nullptr;
+  if (arg != nullptr) {
+    va_list args;
+    va_start(args, arg);
+    val = va_arg(args, char*);
+    va_end(args);
   }
-  va_end(args);
-  argv.push_back(nullptr);
+  char* argv[3] = {const_cast<char*>(arg), val, nullptr};
+  record_exec_argv(trace, metadata, argv);
 
   // exec replaces this image and does not return when it succeeds: record
   // the call and write out everything buffered first, or it is lost. A
@@ -676,40 +676,14 @@ int brahma::POSIXDFTracer::execlp(const char* pathname, const char* arg, ...) {
   // threads may still be writing to them.
   DFT_LOGGER_END();
   if (!in_vfork_child()) dft_flush();
-  return __real_execvp(pathname, argv.data());
+  return __real_execvp(pathname, argv);
 }
 
 int brahma::POSIXDFTracer::execv(const char* pathname, char* const argv[]) {
   BRAHMA_MAP_OR_FAIL(execv);
   DFT_LOGGER_START_ALWAYS();
   DFT_LOGGER_UPDATE_HASH(pathname);
-  const char* val = argv[0];
-  int i = 0;
-  while (val != NULL) {
-    if (i == 0) {
-      const char* arg0 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg0);
-    } else if (i == 1) {
-      const char* arg1 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg1);
-    } else if (i == 2) {
-      const char* arg2 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg2);
-    } else if (i == 3) {
-      const char* arg3 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg3);
-    } else if (i == 4) {
-      const char* arg4 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg4);
-    } else if (i == 5) {
-      const char* arg5 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg5);
-    } else {
-      break;
-    }
-    i++;
-    val = argv[i];
-  }
+  record_exec_argv(trace, metadata, argv);
 
   // exec replaces this image and does not return when it succeeds: record
   // the call and write out everything buffered first, or it is lost. A
@@ -725,33 +699,7 @@ int brahma::POSIXDFTracer::execvp(const char* pathname, char* const argv[]) {
   BRAHMA_MAP_OR_FAIL(execvp);
   DFT_LOGGER_START_ALWAYS();
   DFT_LOGGER_UPDATE_HASH(pathname);
-  const char* val = argv[0];
-  int i = 0;
-  while (val != NULL) {
-    if (i == 0) {
-      const char* arg0 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg0);
-    } else if (i == 1) {
-      const char* arg1 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg1);
-    } else if (i == 2) {
-      const char* arg2 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg2);
-    } else if (i == 3) {
-      const char* arg3 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg3);
-    } else if (i == 4) {
-      const char* arg4 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg4);
-    } else if (i == 5) {
-      const char* arg5 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg5);
-    } else {
-      break;
-    }
-    i++;
-    val = argv[i];
-  }
+  record_exec_argv(trace, metadata, argv);
   // exec replaces this image and does not return when it succeeds: record
   // the call and write out everything buffered first, or it is lost. A
   // flush, not a finalize: if exec fails, tracing goes on. Not in a vfork
@@ -767,33 +715,7 @@ int brahma::POSIXDFTracer::execvpe(const char* pathname, char* const argv[],
   BRAHMA_MAP_OR_FAIL(execvpe);
   DFT_LOGGER_START_ALWAYS();
   DFT_LOGGER_UPDATE_HASH(pathname);
-  const char* val = argv[0];
-  int i = 0;
-  while (val != NULL) {
-    if (i == 0) {
-      const char* arg0 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg0);
-    } else if (i == 1) {
-      const char* arg1 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg1);
-    } else if (i == 2) {
-      const char* arg2 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg2);
-    } else if (i == 3) {
-      const char* arg3 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg3);
-    } else if (i == 4) {
-      const char* arg4 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg4);
-    } else if (i == 5) {
-      const char* arg5 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg5);
-    } else {
-      break;
-    }
-    i++;
-    val = argv[i];
-  }
+  record_exec_argv(trace, metadata, argv);
   // exec replaces this image and does not return when it succeeds: record
   // the call and write out everything buffered first, or it is lost. A
   // flush, not a finalize: if exec fails, tracing goes on. Not in a vfork
@@ -806,7 +728,14 @@ int brahma::POSIXDFTracer::execvpe(const char* pathname, char* const argv[],
 
 int brahma::POSIXDFTracer::fork() {
   BRAHMA_MAP_OR_FAIL(fork);
-  int ret = __real_fork();
+  int ret;
+  {
+    // pthread_atfork handlers run inside fork, and a child handler that runs
+    // before reinitialize below (ROCm 7 makes a pipe) would be traced with the
+    // parent's pid and ids.
+    dftracer::TracerScope scope;
+    ret = __real_fork();
+  }
   if (ret == 0) {
     // zero comes for forked childs. This child has not called MPI_Init
     // itself, so tracing code must not touch MPI here (see
@@ -960,33 +889,7 @@ int brahma::POSIXDFTracer::execve(const char* pathname, char* const argv[],
   BRAHMA_MAP_OR_FAIL(execve);
   DFT_LOGGER_START_ALWAYS();
   DFT_LOGGER_UPDATE_HASH(pathname);
-  const char* val = argv[0];
-  int i = 0;
-  while (val != NULL) {
-    if (i == 0) {
-      const char* arg0 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg0);
-    } else if (i == 1) {
-      const char* arg1 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg1);
-    } else if (i == 2) {
-      const char* arg2 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg2);
-    } else if (i == 3) {
-      const char* arg3 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg3);
-    } else if (i == 4) {
-      const char* arg4 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg4);
-    } else if (i == 5) {
-      const char* arg5 = argv[i];
-      DFT_LOGGER_UPDATE_HASH(arg5);
-    } else {
-      break;
-    }
-    i++;
-    val = argv[i];
-  }
+  record_exec_argv(trace, metadata, argv);
   // exec replaces this image and does not return when it succeeds: record
   // the call and write out everything buffered first, or it is lost. A
   // flush, not a finalize: if exec fails, tracing goes on. Not in a vfork

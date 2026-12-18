@@ -67,8 +67,10 @@ class ClientTable {
    * their other threads, published or taken over after the GOODBYE, still
    * reach the same lanes.
    */
+  template <class Pending>
   std::vector<std::shared_ptr<ClientProcess>> take_finished(uint64_t now_ns,
-                                                            uint64_t grace_ns) {
+                                                            uint64_t grace_ns,
+                                                            Pending pending) {
     std::vector<std::shared_ptr<ClientProcess>> done;
     std::lock_guard<std::mutex> lock(mtx_);
     for (auto it = processes_.begin(); it != processes_.end();) {
@@ -80,7 +82,7 @@ class ClientTable {
         finished = p.said_goodbye ? now_ns - p.goodbye_ns > grace_ns
                                   : now_ns - seen > grace_ns && !alive(p.pid);
       }
-      if (finished) {
+      if (finished && !pending(p.pid)) {
         done.push_back(std::move(it->second));
         it = processes_.erase(it);
       } else {

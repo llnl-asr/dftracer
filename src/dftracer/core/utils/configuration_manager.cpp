@@ -57,6 +57,8 @@
 #define DFT_YAML_FEATURES_PAPI_MULTIPLEX "multiplex"
 #define DFT_YAML_FEATURES_VARIORUM "variorum"
 #define DFT_YAML_FEATURES_VARIORUM_ENABLE "enable"
+#define DFT_YAML_FEATURES_GPU_TEMPERATURE "gpu_temperature"
+#define DFT_YAML_FEATURES_GPU_TEMPERATURE_ENABLE "enable"
 #define DFT_YAML_FEATURES_AGGREGATION "aggregation"
 #define DFT_YAML_FEATURES_AGGREGATION_ENABLE "enable"
 #define DFT_YAML_FEATURES_AGGREGATION_TYPE "type"
@@ -167,6 +169,7 @@ dftracer::ConfigurationManager::ConfigurationManager()
       // collector like cpu/memory/omnistat, not something a traced process
       // pays for, and a build without variorum ignores it anyway.
       variorum_power(true),
+      gpu_temperature(true),
       aggregation_enable(true),
       aggregation_type(AggregationType::AGGREGATION_TYPE_SELECTIVE),
       pc_mode(false),
@@ -375,6 +378,17 @@ dftracer::ConfigurationManager::ConfigurationManager()
       }
       DFTRACER_LOG_DEBUG("YAML ConfigurationManager.variorum_power %d",
                          this->variorum_power);
+      if (config[DFT_YAML_FEATURES][DFT_YAML_FEATURES_GPU_TEMPERATURE]) {
+        auto thermal_config =
+            config[DFT_YAML_FEATURES][DFT_YAML_FEATURES_GPU_TEMPERATURE];
+        if (thermal_config[DFT_YAML_FEATURES_GPU_TEMPERATURE_ENABLE]) {
+          this->gpu_temperature =
+              thermal_config[DFT_YAML_FEATURES_GPU_TEMPERATURE_ENABLE]
+                  .as<bool>();
+        }
+      }
+      DFTRACER_LOG_DEBUG("YAML ConfigurationManager.gpu_temperature %d",
+                         this->gpu_temperature);
       if (config[DFT_YAML_FEATURES][DFT_YAML_FEATURES_AGGREGATION]) {
         if (config[DFT_YAML_FEATURES][DFT_YAML_FEATURES_AGGREGATION]
                   [DFT_YAML_FEATURES_AGGREGATION_ENABLE]) {
@@ -606,9 +620,7 @@ dftracer::ConfigurationManager::ConfigurationManager()
       DFTRACER_LOG_DEBUG("ENV ConfigurationManager.stdio %d", this->stdio);
     }
     const char* env_tid = getenv(DFTRACER_DISABLE_TIDS);
-    if (env_tid != nullptr && strcmp(env_tid, "0") == 0) {
-      this->tids = false;
-    }
+    if (env_tid != nullptr) this->tids = !env_flag(env_tid);
     DFTRACER_LOG_DEBUG("ENV ConfigurationManager.tids %d", this->tids);
     const char* env_enable_papi = getenv(DFTRACER_ENABLE_PAPI_TRACING);
     if (env_flag(env_enable_papi)) {
@@ -642,6 +654,11 @@ dftracer::ConfigurationManager::ConfigurationManager()
     }
     DFTRACER_LOG_DEBUG("ENV ConfigurationManager.variorum_power %d",
                        this->variorum_power);
+    if (env_flag(getenv(DFTRACER_DISABLE_GPU_TEMPERATURE))) {
+      this->gpu_temperature = false;
+    }
+    DFTRACER_LOG_DEBUG("ENV ConfigurationManager.gpu_temperature %d",
+                       this->gpu_temperature);
     const char* env_enable_aggregation = getenv(DFTRACER_ENABLE_AGGREGATION);
     if (env_enable_aggregation != nullptr) {
       this->aggregation_enable = env_flag(env_enable_aggregation);
@@ -886,6 +903,7 @@ void dftracer::ConfigurationManager::populate_metadata(
       << "\"min_duration_ns\":" << this->min_duration_ns << ","
       << "\"libuv_thread_count\":" << this->libuv_thread_count << ","
       << "\"variorum_power\":" << (int)this->variorum_power << ","
+      << "\"gpu_temperature\":" << (int)this->gpu_temperature << ","
       << "\"aggregation_enable\":" << (int)this->aggregation_enable << ","
       << "\"pc_mode\":" << (int)this->pc_mode << ","
       << "\"aggregation_type\":\"" << to_string(this->aggregation_type)

@@ -9,6 +9,7 @@
 
 /* External Headers */
 #include <dlfcn.h>
+#include <stdarg.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -32,6 +33,8 @@
 using dftracer_logging_snprintf_fn = int (*)(char*, size_t, const char*, ...);
 using dftracer_logging_fprintf_fn = int (*)(FILE*, const char*, ...);
 using dftracer_logging_sprintf_fn = int (*)(char*, const char*, ...);
+using dftracer_logging_vsnprintf_fn = int (*)(char*, size_t, const char*,
+                                              va_list);
 
 #ifndef DFTRACER_LIBC_SO_PATH
 #define DFTRACER_LIBC_SO_PATH "libc.so.6"
@@ -49,6 +52,11 @@ inline dftracer_logging_snprintf_fn dftracer_logging_real_snprintf() {
 inline dftracer_logging_fprintf_fn dftracer_logging_real_fprintf() {
   static auto fn = reinterpret_cast<dftracer_logging_fprintf_fn>(
       dlsym(dftracer_logging_libc_handle(), "fprintf"));
+  return fn;
+}
+inline dftracer_logging_vsnprintf_fn dftracer_logging_real_vsnprintf() {
+  static auto fn = reinterpret_cast<dftracer_logging_vsnprintf_fn>(
+      dlsym(dftracer_logging_libc_handle(), "vsnprintf"));
   return fn;
 }
 inline dftracer_logging_sprintf_fn dftracer_logging_real_sprintf() {
@@ -262,7 +270,26 @@ inline void dftracer_log_printf(FILE* stream, const char* format,
 #define DFTRACER_LOG_STDOUT_REDIRECT(fpath) DFTRACER_NOOP_MACRO
 #define DFTRACER_LOG_STDERR_REDIRECT(fpath) DFTRACER_NOOP_MACRO
 #endif  // DFTRACER_LOGGER_CPP_LOGGER
-        // -----------------------------------------------
+
+/**
+ * Trace data that dftracer accepted and could not write (no memory, a full
+ * disk, a failed write). Always printed to stderr, in every build, through
+ * libc's fprintf so the STDIO interceptor does not see it.
+ */
+__attribute__((format(printf, 1, 2))) inline void dftracer_log_loss(
+    const char* format, ...) {
+  auto print = dftracer_logging_real_fprintf();
+  auto format_line = dftracer_logging_real_vsnprintf();
+  if (print == nullptr || format_line == nullptr) return;
+  char line[1024];
+  va_list args;
+  va_start(args, format);
+  if (format_line(line, sizeof(line), format, args) < 0) line[0] = '\0';
+  va_end(args);
+  print(stderr, "[DFTRACER] %s\n", line);
+}
+#define DFTRACER_LOG_LOSS(...) dftracer_log_loss(__VA_ARGS__)
+// -----------------------------------------------
 //=============================================================================
 
 #endif /* DFTRACER_COMMON_DFTRACER_LOGGING_H */

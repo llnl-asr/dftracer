@@ -62,6 +62,7 @@ void test_timed_region() {
   const TimeResolution now = dftracer_get_time();
   DFTracer region("timed_region", r_type, now - 100);
   region.update("source", "samples");
+  region.update_copy("copied", "samples");
   region.finalize_at(now - 40);
 }
 

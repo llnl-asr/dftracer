@@ -5,6 +5,7 @@
 #include <dftracer/core/common/event_draft.h>
 #include <dftracer/core/ipc/event_codec.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -45,8 +46,19 @@ struct Feed {
 struct Rows : dftracer::Aggregator::RowSink {
   std::vector<char> buffer = std::vector<char>(1 << 20);
   size_t used = 0;
+  std::string long_row;
   char* row() override { return buffer.data() + used; }
-  void wrote(size_t size) override { used += size; }
+  std::string* overflow() override { return &long_row; }
+  void wrote(size_t size) override {
+    if (size == 0 && !long_row.empty()) {
+      buffer.resize(used + long_row.size() + (1 << 20));
+      std::copy(long_row.begin(), long_row.end(), buffer.begin() + used);
+      used += long_row.size();
+      long_row.clear();
+      return;
+    }
+    used += size;
+  }
   std::string text() const { return std::string(buffer.data(), used); }
   std::vector<std::string> lines() const {
     std::vector<std::string> out;

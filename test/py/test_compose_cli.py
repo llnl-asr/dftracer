@@ -289,18 +289,20 @@ class ProvidePapi(unittest.TestCase):
         (dest / "share" / "dftracer" / "papi-abc-rocp_sdk.stamp").write_text("x")
         (dest / "lib").mkdir()
         (dest / "lib" / "libpapi.so").write_bytes(b"\x7fELF\0rocp_sdk\0")
-        (self.work / "compose-build" / "rocm-root.txt").write_text("/opt/rocm-6.4.3")
+        # Not under /opt: a real ROCm there has lib/librocprofiler-sdk.so.
+        rocm = self.work / "rocm-6.4.3"
+        (self.work / "compose-build" / "rocm-root.txt").write_text(str(rocm))
         (self.work / "compose-build" / "hip-library.txt").write_text(
-            "/opt/rocm-6.4.3/lib64/librocprofiler-sdk.so.1;/usr/lib/libdl.so")
+            f"{rocm}/lib64/librocprofiler-sdk.so.1;/usr/lib/libdl.so")
         with mock.patch.dict(os.environ, {"ROCM_PATH": ""}), \
                 mock.patch.object(compose, "run") as run, quiet() as out:
             built = compose.provide_papi("auto", self.tree, self.work, self.settings,
                                          [("papi", "papi-7.2", "linked"),
                                           ("hip", "rocprof-1.1", "linked")])
         self.assertTrue(built)
-        self.assertIn("-DDFTRACER_PAPI_ROCM_ROOT=/opt/rocm-6.4.3", run.call_args.args[0])
+        self.assertIn(f"-DDFTRACER_PAPI_ROCM_ROOT={rocm}", run.call_args.args[0])
         # PAPI_ROCP_SDK_ROOT would make PAPI look in lib, not lib64.
-        self.assertIn("PAPI_ROCP_SDK_LIB=/opt/rocm-6.4.3/lib64/librocprofiler-sdk.so.1",
+        self.assertIn(f"PAPI_ROCP_SDK_LIB={rocm}/lib64/librocprofiler-sdk.so.1",
                       out.getvalue())
 
     def test_an_older_tree_without_rocm_root_falls_back_to_the_library(self):

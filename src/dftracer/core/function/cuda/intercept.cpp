@@ -471,6 +471,11 @@ void CUDAFunction::process_record(CUpti_Activity *record) {
       EventDraft *metadata = draft.get();
       metadata->set("object_kind", (unsigned int)overhead->objectKind);
       metadata->set("overhead_kind", (unsigned int)overhead->overheadKind);
+      // Every DFT_CUPTI_OVERHEAD_T has objectId; pt is its thread member.
+      if (overhead->objectKind == CUPTI_ACTIVITY_OBJECT_THREAD) {
+        metadata->set("tid", (unsigned int)overhead->objectId.pt.threadId);
+        metadata->set("pid", (unsigned int)overhead->objectId.pt.processId);
+      }
 
       emit(*function, std::nullopt, overhead_kind_name(overhead->overheadKind),
            "CUDA_OVERHEAD", overhead->start, overhead->end, metadata);

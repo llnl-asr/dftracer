@@ -24,6 +24,19 @@ app() {
   fi
 }
 
+# An empty PYTHONPATH entry (a test sets "$ENV{PYTHONPATH}:<dir>") makes
+# python list the working directory, the shared test directory, which tests
+# running in parallel change, so the two runs would list it a different number
+# of times.
+if [ -n "${PYTHONPATH:-}" ]; then
+  python_path=
+  IFS=: read -ra entries <<<"$PYTHONPATH"
+  for entry in "${entries[@]}"; do
+    [ -n "$entry" ] && python_path=${python_path:+$python_path:}$entry
+  done
+  export PYTHONPATH=$python_path
+fi
+
 rm -rf "$WORK"
 mkdir -p "$WORK/local" "$WORK/service"
 
@@ -85,6 +98,14 @@ grep -h "drained" "$LOG"_*.log 2>/dev/null
 
 if [ "$rc_local" -ne "$rc_pc" ]; then
   echo "exit status differs: in-process $rc_local, producer/consumer $rc_pc"
+  tail -n 20 "$WORK/local.out" "$WORK/pc.out"
+  exit 1
+fi
+# With no trace comparison, the same failure in both modes must not pass.
+# 77 is the tests' skip code.
+if [ "${DFTRACER_TWIN_SKIP_COMPARE:-0}" = 1 ] && [ "$rc_local" -ne 0 ] &&
+  [ "$rc_local" -ne 77 ]; then
+  echo "both modes failed with exit status $rc_local"
   tail -n 20 "$WORK/local.out" "$WORK/pc.out"
   exit 1
 fi

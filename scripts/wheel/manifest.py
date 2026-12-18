@@ -7,7 +7,8 @@ two must agree:
 
     python scripts/wheel/manifest.py
 
-gotcha is only pinned in the manifest: brahma fetches it, dftracer does not.
+gotcha is pinned by DFTRACER_GOTCHA_GIT_TAG: dftracer fetches and patches it,
+and brahma builds it.
 pybind11 is only pinned in CMake: the wheel build takes it from pip.
 """
 

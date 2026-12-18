@@ -4,7 +4,9 @@
 // Each round is a child that traces from THREADS threads and gets SIGTERM on
 // one of them. With --init-parent the parent traces too, so each child
 // inherits its signal setup, and the parent must outlive every child.
-// Usage: test_signal_teardown [--init-parent]
+// With --hold-lock each event holds its thread's buffer lock for 1 ms, so
+// SIGTERM lands while a thread holds it (debug libraries only).
+// Usage: test_signal_teardown [--init-parent] [--hold-lock]
 #define _GNU_SOURCE
 #include <dftracer/dftracer.h>
 #include <pthread.h>
@@ -15,6 +17,7 @@
 #include <unistd.h>
 
 #include "check.h"
+#include "child.h"
 
 #ifndef ROUNDS
 #define ROUNDS 20
@@ -37,6 +40,11 @@ static void* trace_loop(void* arg) {
 
 static int parent_traces = 0;
 
+// Set by the debug libraries' test seam (local_buffer_manager.cpp).
+extern void (*dftracer_test_append_hook)(void);
+
+static void hold_lock(void) { usleep(1000); }
+
 static void child(void) {
   // A traced parent's child starts tracing in its fork handler.
   if (!parent_traces) DFTRACER_C_INIT(NULL, NULL, NULL);
@@ -53,26 +61,18 @@ static void child(void) {
   for (;;) pause();
 }
 
-// The child's wait status, or -1 when it did not end in time.
-static int wait_child(pid_t pid) {
-  for (int i = 0; i < CHILD_TIMEOUT_SECONDS * 100; ++i) {
-    int status = 0;
-    if (waitpid(pid, &status, WNOHANG) == pid) return status;
-    usleep(10000);
-  }
-  kill(pid, SIGKILL);
-  waitpid(pid, NULL, 0);
-  return -1;
-}
-
 int main(int argc, char* argv[]) {
-  parent_traces = argc > 1 && strcmp(argv[1], "--init-parent") == 0;
+  for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--init-parent") == 0) parent_traces = 1;
+    if (strcmp(argv[i], "--hold-lock") == 0)
+      dftracer_test_append_hook = hold_lock;
+  }
   if (parent_traces) DFTRACER_C_INIT(NULL, NULL, NULL);
   for (int i = 0; i < ROUNDS; ++i) {
     pid_t pid = fork();
     DFT_CHECK(pid >= 0);
     if (pid == 0) child();
-    const int status = wait_child(pid);
+    const int status = dft_wait_child(pid, CHILD_TIMEOUT_SECONDS);
     if (status == -1) {
       fprintf(stderr, "round %d of %d: no exit in %d s\n", i + 1, ROUNDS,
               CHILD_TIMEOUT_SECONDS);

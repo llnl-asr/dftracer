@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 
@@ -17,6 +18,7 @@
 #ifdef DFTRACER_HIP_TRACING_ENABLE
 
 #include <dftracer/core/common/logging.h>
+#include <dftracer/core/common/tracer_scope.h>
 #include <dftracer/core/function/generic_function.h>
 #include <dftracer/core/utils/posix_bypass.h>
 #include <rocprofiler-sdk/buffer.h>
@@ -120,11 +122,34 @@ class HIPFunction : public dftracer::GenericFunction {
   // Record callbacks that run now; finalize waits for them before the
   // logger goes away.
   std::atomic<uint32_t> records_in_flight{0};
+  // Loss counts that finalize reports.
+  std::atomic<uint64_t> sdk_dropped_records{0};
+  std::atomic<uint64_t> wrong_kind_records{0};
+  std::atomic<uint64_t> bad_time_records{0};
+  // rocprofiler numbers dispatches 1, 2, 3 ... but its buffer tracing does not
+  // hand over every dispatch record (ROCm 6.4.2, Laghos: 0 to 10 of 1.5M per
+  // run), so the highest id against the records seen gives the lost ones.
+  std::atomic<uint64_t> dispatch_records{0};
+  std::atomic<uint64_t> max_dispatch_id{0};
+  // Dispatch records that arrived but were not written (no payload, another
+  // kind's bytes or bad times), so "never sent" leaves them out.
+  std::atomic<uint64_t> unreadable_dispatches{0};
+  std::atomic<uint64_t> unwritten_records{0};
+  // The process that started tracing. Only it reports the counts.
+  std::atomic<pid_t> owner_pid{0};
+  // finalize and tool_fini take turns on the SDK. rocprofiler frees its
+  // threads after tool_fini, so finalize leaves the SDK alone after it.
+  std::timed_mutex sdk_mutex;
+  bool sdk_closed = false;
+  // Events the KFD driver reports it dropped (DROPPED_EVENT records).
+  std::atomic<uint64_t> driver_dropped_events{0};
 
   bool setup_dispatch_counting(const std::vector<std::string>& names);
   void finish_dispatch_counting();
   void wait_for_record_callbacks();
+  void flush_client_buffer();
   void report_missing_dispatches();
+  void report_skipped_records();
 
   // Set once, by the first record: the SDK may run callbacks on more than
   // one thread at a time.
@@ -183,6 +208,9 @@ class HIPFunction : public dftracer::GenericFunction {
   }
 
   void initialize() override {
+    // rocprofiler-sdk starts up inside force_configure (getcwd, sysconf,
+    // pipe2); that is DFTracer's I/O, not the application's.
+    dftracer::TracerScope scope;
     DFTRACER_LOG_DEBUG("Initializing HIPFunction instance");
     if (!device_present()) {
       if (dftracer::POSIXBypass::get_instance().access("/dev/kfd", F_OK) == 0) {
@@ -275,21 +303,37 @@ class HIPFunction : public dftracer::GenericFunction {
       DFTRACER_LOG_DEBUG("HIP Intercept already finalized; skipping");
       return;
     }
-
-    // If rocprofiler has already finalized, its context/buffer objects are gone
-    // and touching them is a use-after-free.
-    int roc_finalized = 0;
-    if (rocprofiler_is_finalized(&roc_finalized) ==
-            ROCPROFILER_STATUS_SUCCESS &&
-        roc_finalized != 0) {
-      DFTRACER_LOG_DEBUG(
-          "HIP Intercept: rocprofiler already finalized; nothing to flush");
+    // A forked child has the parent's rocprofiler state but not its threads,
+    // so a flush there can wait for ever.
+    const pid_t owner = owner_pid.load(std::memory_order_relaxed);
+    if (owner != 0 && owner != getpid()) {
       finalized.store(true, std::memory_order_seq_cst);
-      if (counter_mode) {
-        // A record callback can still run while rocprofiler finalizes.
-        wait_for_record_callbacks();
-        report_missing_dispatches();
-      }
+      return;
+    }
+
+    // Once rocprofiler finalizes, its context/buffer objects go away and
+    // touching them is a use-after-free. tool_fini then flushes, and the
+    // callback reports the records that come after this finalize. The lock
+    // wait is capped, as a signal can stop tool_fini while it holds the lock.
+    std::unique_lock<std::timed_mutex> sdk_lock(sdk_mutex,
+                                                std::chrono::seconds(5));
+    int roc_finalized = 0;
+    if (!sdk_lock.owns_lock() || sdk_closed ||
+        (rocprofiler_is_finalized(&roc_finalized) ==
+             ROCPROFILER_STATUS_SUCCESS &&
+         roc_finalized != 0)) {
+      const bool flushed = sdk_lock.owns_lock() && sdk_closed;
+      if (sdk_lock.owns_lock()) sdk_lock.unlock();
+      // A signal can end the process before tool_fini flushes.
+      if (!flushed && client_buffer.handle != 0)
+        DFTRACER_LOG_LOSS(
+            "HIP: rocprofiler is shutting down, so the records still in its "
+            "buffer are written only if its own finalize runs");
+      finalized.store(true, std::memory_order_seq_cst);
+      // A record callback can still run while rocprofiler finalizes.
+      wait_for_record_callbacks();
+      if (counter_mode) report_missing_dispatches();
+      report_skipped_records();
       return;
     }
 
@@ -298,15 +342,19 @@ class HIPFunction : public dftracer::GenericFunction {
     // API calls that are still in the buffer. The logger is still alive here.
     if (counter_mode) {
       finish_dispatch_counting();
+      report_skipped_records();
       return;
     }
-    if (client_buffer.handle != 0) {
-      rocprofiler_flush_buffer(client_buffer);
-    }
-    finalized.store(true, std::memory_order_release);
+    // Stop first, as a record made after the flush would reach a closed
+    // callback.
     if (client_ctx.handle != 0) {
       rocprofiler_stop_context(client_ctx);
     }
+    if (client_buffer.handle != 0) flush_client_buffer();
+    sdk_lock.unlock();
+    finalized.store(true, std::memory_order_seq_cst);
+    wait_for_record_callbacks();
+    report_skipped_records();
   }
 };
 

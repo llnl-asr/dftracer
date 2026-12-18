@@ -236,7 +236,7 @@ void Aggregator::drain(bool all, ProcessID process_id, HashType hostname_hash,
     for (const Bucket& b : it->second.buckets) {
       size_t size = 0;
       write_row(sink.row(), size, it->second, b, it->first, process_id,
-                hostname_hash);
+                hostname_hash, sink.overflow());
       sink.wrote(size);
     }
     it = intervals_.erase(it);
@@ -245,10 +245,11 @@ void Aggregator::drain(bool all, ProcessID process_id, HashType hostname_hash,
 
 void Aggregator::write_row(char* out, size_t& size, const Interval& interval,
                            const Bucket& b, TimeResolution ts,
-                           ProcessID process_id, HashType hostname_hash) const {
+                           ProcessID process_id, HashType hostname_hash,
+                           std::string* overflow) const {
   // The bucket's keys, its dft_cnt, and per value either `key` (one event) or
   // key_sum, key_min and key_max.
-  packed_json::Line w(out);
+  packed_json::Line w(out, overflow);
   packed_json::series_head(w, names_.at(b.name), names_.at(b.category), b.type,
                            TracePhaseType::TRACE_PHASE_AGGREGATED, ts,
                            process_id, b.thread_id);

@@ -42,8 +42,15 @@ class POSIXBypass {
   int open(const char* pathname, int flags, mode_t mode = 0);
   int close(int fd);
   ssize_t read(int fd, void* buf, size_t count);
+  ssize_t pread(int fd, void* buf, size_t count, off_t offset);
   ssize_t write(int fd, const void* buf, size_t count);
+  // Writes until all count bytes are written, retrying EINTR and short
+  // writes. Returns the bytes written; when short, errno holds the cause.
+  size_t write_all(int fd, const void* buf, size_t count);
   int unlink(const char* pathname);
+  int rename(const char* oldpath, const char* newpath);
+  off_t lseek(int fd, off_t offset, int whence);
+  int ftruncate(int fd, off_t length);
   int fsync(int fd);
   ssize_t readlink(const char* path, char* buf, size_t bufsize);
   char* getcwd(char* buf, size_t size);
@@ -63,8 +70,12 @@ class POSIXBypass {
   using open_fn = int (*)(const char*, int, mode_t);
   using close_fn = int (*)(int);
   using read_fn = ssize_t (*)(int, void*, size_t);
+  using pread_fn = ssize_t (*)(int, void*, size_t, off_t);
   using write_fn = ssize_t (*)(int, const void*, size_t);
   using unlink_fn = int (*)(const char*);
+  using rename_fn = int (*)(const char*, const char*);
+  using lseek_fn = off_t (*)(int, off_t, int);
+  using ftruncate_fn = int (*)(int, off_t);
   using fsync_fn = int (*)(int);
   using readlink_fn = ssize_t (*)(const char*, char*, size_t);
   using getcwd_fn = char* (*)(char*, size_t);
@@ -74,8 +85,12 @@ class POSIXBypass {
   open_fn real_open_ = nullptr;
   close_fn real_close_ = nullptr;
   read_fn real_read_ = nullptr;
+  pread_fn real_pread_ = nullptr;
   write_fn real_write_ = nullptr;
   unlink_fn real_unlink_ = nullptr;
+  rename_fn real_rename_ = nullptr;
+  lseek_fn real_lseek_ = nullptr;
+  ftruncate_fn real_ftruncate_ = nullptr;
   fsync_fn real_fsync_ = nullptr;
   readlink_fn real_readlink_ = nullptr;
   getcwd_fn real_getcwd_ = nullptr;

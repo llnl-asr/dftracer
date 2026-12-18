@@ -54,30 +54,107 @@ void test_basic() {
   DFT_CHECK(table->empty());
 }
 
-// Keys that share one home slot fill the probe window; one more is refused
-// and stays untraced, and an erase frees a slot for it.
+// Keys that share one home slot fill the probe window; more keys go into the
+// overflow map and stay tracked across overwrites and erases.
 void test_full_window() {
   auto table = std::make_unique<FileHandleTable>();
   std::vector<uintptr_t> keys;
   const size_t home = FileHandleTable::home_slot(0x10);
-  for (uintptr_t k = 0x10; keys.size() <= FileHandleTable::kProbe; k += 0x10)
+  for (uintptr_t k = 0x10; keys.size() < FileHandleTable::kProbe + 4; k += 0x10)
     if (FileHandleTable::home_slot(k) == home) keys.push_back(k);
 
   for (size_t i = 0; i < FileHandleTable::kProbe; ++i)
     DFT_CHECK(table->insert(key_of(keys[i]), hash_of(100 + i)));
-  const void* extra = key_of(keys.back());
-  DFT_CHECK(!table->insert(extra, hash_of(999)));
-  DFT_CHECK(table->find(extra) == NO_HASH_DEFAULT);
+  for (size_t i = FileHandleTable::kProbe; i < keys.size(); ++i) {
+    DFT_CHECK(table->insert(key_of(keys[i]), hash_of(900 + i)));
+    DFT_CHECK(table->find(key_of(keys[i])) == hash_of(900 + i));
+  }
   for (size_t i = 0; i < FileHandleTable::kProbe; ++i)
     DFT_CHECK(table->find(key_of(keys[i])) == hash_of(100 + i));
 
-  // Erase a key in the middle of the window: the keys after it must still be
-  // found past the tombstone, and the extra key can now claim it.
+  // Erase a key in the middle of the window, then overwrite an overflow key:
+  // the overflow key must update in place and not leave a duplicate behind.
   table->erase(key_of(keys[3]));
   DFT_CHECK(table->find(key_of(keys[3])) == NO_HASH_DEFAULT);
   DFT_CHECK(table->find(key_of(keys[10])) == hash_of(110));
-  DFT_CHECK(table->insert(extra, hash_of(999)));
-  DFT_CHECK(table->find(extra) == hash_of(999));
+
+  const void* overflow_key = key_of(keys[FileHandleTable::kProbe]);
+  DFT_CHECK(table->insert(overflow_key, hash_of(1999)));
+  DFT_CHECK(table->find(overflow_key) == hash_of(1999));
+  table->erase(overflow_key);
+  DFT_CHECK(table->find(overflow_key) == NO_HASH_DEFAULT);
+
+  for (size_t i = 0; i < keys.size(); ++i) table->erase(key_of(keys[i]));
+  DFT_CHECK(table->empty());
+}
+
+void test_overflow_threads() {
+  constexpr int kThreads = 8;
+  constexpr int kPerThread = 4;
+  constexpr int kRounds = 5000;
+  auto table = std::make_unique<FileHandleTable>();
+  std::vector<uintptr_t> keys;
+  const size_t home = FileHandleTable::home_slot(0x10);
+  const size_t need = FileHandleTable::kProbe + kThreads * kPerThread;
+  for (uintptr_t k = 0x10; keys.size() < need; k += 0x10)
+    if (FileHandleTable::home_slot(k) == home) keys.push_back(k);
+
+  // Fill the fixed window so every thread's keys spill into overflow.
+  for (size_t i = 0; i < FileHandleTable::kProbe; ++i)
+    DFT_CHECK(table->insert(key_of(keys[i]), hash_of(100 + i)));
+
+  std::atomic<int> failures{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t] {
+      for (int r = 0; r < kRounds; ++r) {
+        for (int j = 0; j < kPerThread; ++j) {
+          const void* k =
+              key_of(keys[FileHandleTable::kProbe + t * kPerThread + j]);
+          HashType h1 =
+              hash_of((static_cast<uintptr_t>(t) << 32) | (r * 2 + 1));
+          HashType h2 =
+              hash_of((static_cast<uintptr_t>(t) << 32) | (r * 2 + 2));
+          if (!table->insert(k, h1) || table->find(k) != h1)
+            failures.fetch_add(1);
+          if (!table->insert(k, h2) || table->find(k) != h2)
+            failures.fetch_add(1);
+          table->erase(k);
+          if (table->find(k) != NO_HASH_DEFAULT) failures.fetch_add(1);
+        }
+      }
+    });
+  }
+  for (auto& th : threads) th.join();
+  DFT_CHECK(failures.load() == 0);
+  for (size_t i = 0; i < FileHandleTable::kProbe; ++i)
+    table->erase(key_of(keys[i]));
+  DFT_CHECK(table->empty());
+}
+
+void test_calloc_failed() {
+  auto table = std::make_unique<FileHandleTable>(false);
+  DFT_CHECK(table->empty());
+  DFT_CHECK(table->find(nullptr) == NO_HASH_DEFAULT);
+  DFT_CHECK(!table->insert(nullptr, hash_of(1)));
+
+  const void* a = key_of(0x1000);
+  const void* b = key_of(0x2000);
+  DFT_CHECK(table->insert(a, hash_of(10)));
+  DFT_CHECK(table->insert(b, hash_of(20)));
+  DFT_CHECK(table->find(a) == hash_of(10));
+  DFT_CHECK(table->find(b) == hash_of(20));
+  DFT_CHECK(!table->empty());
+
+  DFT_CHECK(table->insert(a, hash_of(11)));
+  DFT_CHECK(table->find(a) == hash_of(11));
+
+  table->erase(a);
+  DFT_CHECK(table->find(a) == NO_HASH_DEFAULT);
+  DFT_CHECK(table->find(b) == hash_of(20));
+  table->erase(a);
+  table->erase(b);
+  DFT_CHECK(table->empty());
 }
 
 // Each thread allocates a block, traces it, looks it up, untraces it and
@@ -113,6 +190,8 @@ void test_threads() {
 int main() {
   test_basic();
   test_full_window();
+  test_overflow_threads();
+  test_calloc_failed();
   test_threads();
   return 0;
 }

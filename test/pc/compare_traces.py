@@ -23,8 +23,6 @@ Only processes that finalized (wrote their "end" event) are compared. One
 that exec()s or dies first loses its buffered events in-process -- its file
 stays empty -- while in producer/consumer mode each event is already in the
 ring and reaches the node file; such processes are listed, not compared.
-Likewise a process that logged fewer than 5 events: in-process its trace file
-is deleted at finalize (STDIOWriter), while the service keeps its events.
 Exit 0 if equivalent.
 """
 import argparse
@@ -48,6 +46,8 @@ VOLATILE_ARGS = {"date", "ppid", "log_file", "pc_mode", "capacity", "kernel_id"}
 # 16 MiB trace buffer), so later mappings land elsewhere. Only their presence
 # is compared; the call, length and flags still are.
 ADDRESS_ARGS = {"address", "addr", "result_address"}
+# Never a pid or tid, though one can equal a pid by chance (version 20300).
+EXACT_ARGS = {"version"}
 # Hash records (name -> hash). A name can hold a pid (a file named after the
 # process), so the hash differs too; every hash is compared as the normalized
 # name it stands for.
@@ -77,8 +77,6 @@ TIME_MARGIN_US = 60 * 1000000
 PID_ARGS = {("fork", "ret"), ("vfork", "ret"), ("waitpid", "pid"),
             ("waitpid", "ret"), ("wait", "ret")}
 SERVICE_PID = 0
-# STDIOWriter deletes the trace of a process with fewer events than this.
-MIN_KEPT_EVENTS = 5
 
 
 def load(path):
@@ -99,6 +97,7 @@ def without_ids(text, ids):
 def scrub(value, ids, window, hashes):
     if isinstance(value, dict):
         return {k: ("ADDR" if k in ADDRESS_ARGS else
+                    v if k in EXACT_ARGS else
                     scrub(v, ids, window, hashes))
                 for k, v in value.items() if k not in VOLATILE_ARGS}
     if isinstance(value, (str, int)) and not isinstance(value, bool):
@@ -116,12 +115,10 @@ def scrub(value, ids, window, hashes):
 
 
 def finalized(events):
-    """Split into the events of processes that wrote "end" with enough events
-    to keep their trace, and the pids of the others."""
+    """Split into the events of processes that wrote "end", and the pids of the
+    others."""
     done = {e.get("pid") for e in events
-            if e.get("name") == "end" and e.get("cat") == "dftracer" and
-            e.get("args", {}).get("num_events", MIN_KEPT_EVENTS) >=
-            MIN_KEPT_EVENTS}
+            if e.get("name") == "end" and e.get("cat") == "dftracer"}
     rest = {e.get("pid") for e in events} - done
     return [e for e in events if e.get("pid") in done], rest
 
@@ -148,12 +145,21 @@ def summarize(events):
                 # The name is random too, wherever it appears.
                 name = os.path.join(os.path.dirname(name), "TEMP")
                 hashes[str(args.get("name", ""))] = name
-            hashes[args["value"]] = f"{e['name']}:{name}"
+            # One string can be both an FH and an SH (exec's arg0 and the
+            # new image's exec_hash); take the same label in either mode.
+            label = f"{e['name']}:{name}"
+            old = hashes.get(args["value"])
+            hashes[args["value"]] = label if old is None else min(old, label)
     polls = collections.Counter(e.get("pid") for e in events if is_poll(e))
     event_ids = []
+    # A process that calls exec* starts a new image with the same pid and a
+    # fresh id sequence, marked by another dftracer "start" event.
+    image_gen = collections.Counter()
     for e in events:
         if is_poll(e):
             continue
+        if e.get("name") == "start" and e.get("cat") == "dftracer":
+            image_gen[e.get("pid")] += 1
         args = scrub(e.get("args", {}), ids, window, hashes)
         if e.get("name") == "end" and isinstance(args.get("num_events"), int):
             args["num_events"] -= polls[e.get("pid")]
@@ -164,7 +170,8 @@ def summarize(events):
             aggregated[(e.get("name"), e.get("cat"))] += args.get("dft_cnt", 0)
             continue
         if "id" in e:
-            event_ids.append((e.get("pid"), e["id"]))
+            pid = e.get("pid")
+            event_ids.append((pid, image_gen[pid], e["id"]))
         key = (e.get("name"), e.get("cat"), e.get("type"), e.get("ph"),
                json.dumps(args, sort_keys=True))
         plain[key] += 1
@@ -203,9 +210,8 @@ def main():
     local, local_open = finalized(local)
     node, node_open = finalized(node)
     if local_open or node_open:
-        print(f"not finalized or under {MIN_KEPT_EVENTS} events, not "
-              f"compared: {len(local_open)} in-process, {len(node_open)} "
-              f"service processes")
+        print(f"not finalized, not compared: {len(local_open)} in-process, "
+              f"{len(node_open)} service processes")
 
     a, b = summarize(local), summarize(node)
     for name, s, bad in (("in-process", a, bad_local), ("service", b, bad_node)):

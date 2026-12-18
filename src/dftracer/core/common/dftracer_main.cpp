@@ -3,6 +3,7 @@
 //
 #include <dftracer/core/common/dftracer_main.h>
 #include <dftracer/core/common/globals.h>
+#include <dftracer/core/common/tracer_scope.h>
 #include <dftracer/core/finstrument/functions.h>
 #include <dftracer/core/utils/posix_bypass.h>
 #include <dftracer/core/utils/stdio_bypass.h>
@@ -15,6 +16,8 @@ template <>
 bool dftracer::Singleton<dftracer::DFTracerCore>::stop_creating_instances =
     false;
 void dft_flush() {
+  dftracer::TracerScope
+      scope;  // Takes buffer locks: no finalize from a handler.
   auto dftracer = DFTRACER_MAIN_SINGLETON(ProfilerStage::PROFILER_FINI,
                                           ProfileType::PROFILER_ANY);
   if (dftracer != nullptr) dftracer->flush();

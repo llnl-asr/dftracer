@@ -200,9 +200,10 @@ and kernel dispatch events are off in this mode.
   slower and its times are not the app's own times. Take times from a separate
   run without counters, and join the two runs by kernel name and
   ``dispatch_id``. The join holds only when both runs launch the same kernels
-  in the same order, so check that the kernel names match at each
-  ``dispatch_id``. Set ``DFTRACER_ENABLE_AGGREGATION=0`` and
-  ``DFTRACER_MIN_DURATION_NS=0`` in the timing run, also when a configuration
+  in the same order, so check that the kernel names and launch sizes
+  (``grid_x`` to ``workgroup_z``) match at each ``dispatch_id``. Set
+  ``DFTRACER_ENABLE_AGGREGATION=0`` and ``DFTRACER_MIN_DURATION_NS=0`` in the
+  timing run, also when a configuration
   file sets them, so it keeps one ``KERNEL_DISPATCH`` event for each launch.
 * The counters must fit in one hardware pass. A GPU that lacks a counter, or
   where the set does not fit, is skipped with a message on stderr. When no GPU

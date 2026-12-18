@@ -55,24 +55,25 @@ size_t JsonLines::counter(char* buffer, int index,
                           ConstEventNameType event_name,
                           ConstEventNameType category, TraceEventType type,
                           TimeResolution start_time, ProcessID process_id,
-                          ThreadID thread_id, dftracer::Metadata* metadata) {
+                          ThreadID thread_id, dftracer::Metadata* metadata,
+                          std::string* overflow) {
   return series(buffer, index, event_name, category, type,
                 TracePhaseType::TRACE_PHASE_COUNTER, start_time, process_id,
-                thread_id, metadata);
+                thread_id, metadata, overflow);
 }
 
 size_t JsonLines::series(char* buffer, int index, ConstEventNameType event_name,
                          ConstEventNameType category, TraceEventType type,
                          TracePhaseType phase_type, TimeResolution start_time,
                          ProcessID process_id, ThreadID thread_id,
-                         dftracer::Metadata* metadata) {
+                         dftracer::Metadata* metadata, std::string* overflow) {
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(SERIALIZATION));
   // An empty map has no args at all.
   if (metadata != nullptr && metadata->empty()) {
     Metadata::release(metadata);
     metadata = nullptr;
   }
-  line_format::Line w(buffer);
+  line_format::Line w(buffer, overflow);
   packed_json::series_head(w, event_name, category, static_cast<uint8_t>(type),
                            phase_type, start_time, process_id, thread_id);
   return finish_with_args(w, this->hostname_hash, metadata, "JsonLines.series",
@@ -81,9 +82,10 @@ size_t JsonLines::series(char* buffer, int index, ConstEventNameType event_name,
 
 size_t JsonLines::record(char* buffer, ConstEventNameType record_name,
                          const char* fields, TraceEventType type,
-                         ProcessID process_id, ThreadID thread_id) {
+                         ProcessID process_id, ThreadID thread_id,
+                         std::string* overflow) {
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(SERIALIZATION));
-  line_format::Line w(buffer);
+  line_format::Line w(buffer, overflow);
   line_format::append<RecordHead>(
       w, record_name, static_cast<unsigned>(type), process_id, thread_id,
       phase(TracePhaseType::TRACE_PHASE_METADATA), this->hostname_hash);
@@ -94,9 +96,10 @@ size_t JsonLines::record(char* buffer, ConstEventNameType record_name,
 
 size_t JsonLines::record(char* buffer, ConstEventNameType record_name,
                          const Metadata* fields, TraceEventType type,
-                         ProcessID process_id, ThreadID thread_id) {
+                         ProcessID process_id, ThreadID thread_id,
+                         std::string* overflow) {
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(SERIALIZATION));
-  line_format::Line w(buffer);
+  line_format::Line w(buffer, overflow);
   line_format::append<RecordHead>(
       w, record_name, static_cast<unsigned>(type), process_id, thread_id,
       phase(TracePhaseType::TRACE_PHASE_METADATA), this->hostname_hash);
@@ -109,9 +112,9 @@ size_t JsonLines::metadata(char* buffer, ConstEventNameType name,
                            ConstEventNameType value,
                            ConstEventNameType record_name, TraceEventType type,
                            ProcessID process_id, ThreadID thread_id,
-                           bool is_string) {
+                           bool is_string, std::string* overflow) {
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(SERIALIZATION));
-  line_format::Line w(buffer);
+  line_format::Line w(buffer, overflow);
   line_format::append<RecordHead>(
       w, record_name, static_cast<unsigned>(type), process_id, thread_id,
       phase(TracePhaseType::TRACE_PHASE_METADATA), this->hostname_hash);

@@ -5,6 +5,7 @@
 #include <dftracer/core/common/logging.h>
 #include <dftracer/core/common/profiler.h>
 #include <dftracer/core/common/singleton.h>
+#include <dftracer/core/common/tracer_scope.h>
 #include <dftracer/core/df_logger.h>
 #include <dftracer/core/utils/configuration_manager.h>
 #include <dftracer/core/utils/posix_bypass.h>
@@ -17,6 +18,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <climits>
 #include <cstdio>
 
 template <>
@@ -38,6 +41,7 @@ struct ServiceBufferManager::ThreadRef {
   std::shared_ptr<Slot> slot;
 
   ~ThreadRef() {
+    TracerScope scope;  // Enters the slot: no finalize from a handler.
     tl_slot = nullptr;
     tl_exited = true;
     if (owner == nullptr || slot == nullptr) return;
@@ -71,9 +75,10 @@ ServiceBufferManager::create_slot() {
   // Once per thread: the service keeps one aggregation lane per producer
   // thread, keyed by this id.
   slot->tid = static_cast<ThreadID>(syscall(SYS_gettid));
-  slot->producer = std::make_unique<ipc::RingProducer>(
-      region_->ring(), static_cast<uint32_t>(owner_pid_),
-      static_cast<uint32_t>(slot->tid));
+  if (region_)
+    slot->producer = std::make_unique<ipc::RingProducer>(
+        region_->ring(), static_cast<uint32_t>(owner_pid_),
+        static_cast<uint32_t>(slot->tid));
   // Encoded into as a buffer (ByteWriter::Buffer): sized once, grown only
   // for a record larger than it.
   slot->scratch.resize(4096);
@@ -98,9 +103,14 @@ ServiceBufferManager::acquire_slot() {
               fast->generation == generation_.load(std::memory_order_relaxed),
           1)) {
     enter(fast);
-    return fast;
+  } else {
+    if (!is_ready()) return nullptr;
+    fast = acquire_slot_slow();
   }
-  return acquire_slot_slow();
+  // Check after entering so finalize sees every accepted event as busy.
+  if (is_ready()) return fast;
+  release_slot(fast);
+  return nullptr;
 }
 
 ServiceBufferManager::Slot* ServiceBufferManager::acquire_slot_slow() {
@@ -183,6 +193,11 @@ bool ServiceBufferManager::claim(Slot* s, uint64_t deadline_ns) {
   return true;
 }
 
+bool ServiceBufferManager::inside(Slot* s) const {
+  return fenced_ ? s->busy.load(std::memory_order_acquire) != 0
+                 : s->state.load(std::memory_order_acquire) == SHM_SLOT_BUSY;
+}
+
 bool ServiceBufferManager::fence_all() {
   return syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0) == 0;
 }
@@ -210,19 +225,21 @@ void ServiceBufferManager::unclaim(Slot* s) {
   s->claim.store(0, std::memory_order_release);
 }
 
-bool ServiceBufferManager::push(Slot* slot, ShmRecordKind kind, size_t bytes,
-                                uint64_t wait_ns) {
+ipc::RingProducer::Result ServiceBufferManager::push(Slot* slot,
+                                                     ShmRecordKind kind,
+                                                     size_t bytes,
+                                                     uint64_t wait_ns) {
   ipc::RingProducer& producer = *slot->producer;
   ipc::Reservation r;
   auto result = producer.try_reserve(bytes, kind, r);
   if (result == ipc::RingProducer::Result::FULL && wait_ns != 0) {
     result = producer.reserve(bytes, kind, r, wait_ns);
   }
-  if (result != ipc::RingProducer::Result::OK) return false;
+  if (result != ipc::RingProducer::Result::OK) return result;
   std::memcpy(r.payload, slot->scratch.data(), bytes);
   producer.commit(r);
   slot->count_push();
-  return true;
+  return result;
 }
 
 // Once a thread found the ring full it spills, in-process, without encoding
@@ -276,31 +293,31 @@ bool ServiceBufferManager::service_alive() {
 }
 
 template <typename Encode>
-bool ServiceBufferManager::emit(ShmRecordKind kind, Encode&& encode) {
+bool ServiceBufferManager::emit(Slot* slot, ShmRecordKind kind,
+                                Encode&& encode) {
   if (region_ == nullptr) return false;
-  // Profiled as: store = getting the slot, reserving and publishing the
-  // record; serialization = the binary encoding in between.
   DFTRACER_PROFILE_BEGIN(store_frame);
-  Slot* slot = acquire_slot();
   if (!service_alive() || spilling(slot)) {
-    release_slot(slot);
     return false;
   }
+  // A clipped u16 length, interned field or entry count already exceeds
+  // the lane limit. Never commit such a definition to the block dictionary.
+  static_assert(DFTRACER_SERIALIZATION_EVENT_MAX < DFT_SHM_INTERN_MAX);
   bool pushed = false;
+  size_t bytes = 0;
   // Straight into the ring: reserve what the block has left, encode into it,
   // and commit what the record took. A record that does not fit there ends
   // up in the scratch buffer and is pushed from it, as when the ring is full.
   ipc::Reservation r;
   size_t capacity = 0;
   if (slot->producer->try_reserve_upto(
-          DFT_SHM_DIRECT_MIN_BYTES, DFT_SHM_MAX_RECORD_LENGTH, kind, r,
+          DFT_SHM_DIRECT_MIN_BYTES, DFTRACER_SERIALIZATION_EVENT_MAX, kind, r,
           capacity) == ipc::RingProducer::Result::OK) {
     // Interned against the strings already in this block. A record that does
     // not fit gives its ids back and is written again, plain, from scratch:
     // push() may put it in another block.
     slot->intern.begin(slot->producer->block_serial());
     const uint16_t mark = slot->intern.mark();
-    size_t bytes = 0;
     bool moved = false;
     {
       DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(SERIALIZATION));
@@ -317,44 +334,38 @@ bool ServiceBufferManager::emit(ShmRecordKind kind, Encode&& encode) {
     } else {
       slot->producer->cancel(r);
       slot->intern.rollback(mark);
+    }
+  }
+  if (!pushed) {
+    if (bytes <= DFTRACER_SERIALIZATION_EVENT_MAX) {
       {
         DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(SERIALIZATION));
         ipc::ByteWriter writer(slot->scratch, ipc::ByteWriter::Buffer{});
         encode(writer);
         bytes = writer.size();
       }
-      pushed = push(slot, kind, bytes, full_wait_ns_);
+      if (bytes <= DFTRACER_SERIALIZATION_EVENT_MAX) {
+        const auto result = push(slot, kind, bytes, full_wait_ns_);
+        if (result == ipc::RingProducer::Result::FULL)
+          slot->spill_until_ns = ipc::monotonic_ns() + DFT_SHM_SPILL_RETRY_NS;
+        pushed = result == ipc::RingProducer::Result::OK;
+      }
     }
-  } else {
-    size_t bytes = 0;
-    {
-      DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(SERIALIZATION));
-      ipc::ByteWriter writer(slot->scratch, ipc::ByteWriter::Buffer{});
-      encode(writer);
-      bytes = writer.size();
-    }
-    pushed = push(slot, kind, bytes, full_wait_ns_);
+    if (slot->scratch.size() > DFTRACER_SERIALIZATION_EVENT_MAX)
+      std::vector<uint8_t>(4096).swap(slot->scratch);
   }
-  if (!pushed)
-    slot->spill_until_ns = ipc::monotonic_ns() + DFT_SHM_SPILL_RETRY_NS;
-  release_slot(slot);
   DFTRACER_PROFILE_END(store_frame, DFTRACER_PROFILE_PHASE(STORE), true);
   return pushed;
 }
 
 bool ServiceBufferManager::emit_compact(
-    int index, std::string_view event_name, std::string_view category,
-    TraceEventType type, TimeResolution start_time, TimeResolution duration,
-    const dftracer::EventDraft* args, ProcessID process_id, ThreadID tid,
-    uint8_t flags) {
+    Slot* slot, size_t bound, int index, std::string_view event_name,
+    std::string_view category, TraceEventType type, TimeResolution start_time,
+    TimeResolution duration, const dftracer::EventDraft* args,
+    ProcessID process_id, ThreadID tid, uint8_t flags) {
   if (region_ == nullptr) return false;
-  const size_t bound = compact::Encoder::bound(event_name, category, args);
-  if (bound + sizeof(ipc::RecordHeader) > DFT_SHM_MAX_RECORD_LENGTH)
-    return false;
   DFTRACER_PROFILE_BEGIN(store_frame);
-  Slot* slot = acquire_slot();
   if (!alive(slot, start_time) || spilling(slot)) {
-    release_slot(slot);
     return false;
   }
   ipc::RingProducer& producer = *slot->producer;
@@ -386,7 +397,6 @@ bool ServiceBufferManager::emit_compact(
       pushed = true;
     }
   }
-  release_slot(slot);
   DFTRACER_PROFILE_END(store_frame, DFTRACER_PROFILE_PHASE(STORE), true);
   return pushed;
 }
@@ -395,11 +405,20 @@ template <typename Encode>
 void ServiceBufferManager::emit_control(ShmRecordKind kind, Encode&& encode) {
   // No service, or none left: nothing to tell it.
   if (region_ == nullptr || !service_alive()) return;
-  Slot* slot = acquire_slot();
+  // A signal handler finalizing inside a log call: this thread's slot stays
+  // busy, so no GOODBYE; the service ends the process when its pid exits.
+  if (kind == SHM_KIND_GOODBYE && tl_slot != nullptr && inside(tl_slot)) {
+    control_dropped_.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  Slot* slot = kind == SHM_KIND_GOODBYE ? acquire_slot_slow() : acquire_slot();
+  if (!slot) return;
   ipc::ByteWriter writer(slot->scratch, ipc::ByteWriter::Buffer{});
   encode(writer);
   const bool pushed = push(slot, kind, writer.size(),
-                           std::max(full_wait_ns_, DFT_SHM_CONTROL_WAIT_NS));
+                           std::max(full_wait_ns_, DFT_SHM_CONTROL_WAIT_NS)) ==
+                      ipc::RingProducer::Result::OK;
+  if (kind == SHM_KIND_GOODBYE) slot->producer->flush();
   release_slot(slot);
   if (!pushed) control_dropped_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -413,7 +432,7 @@ void ServiceBufferManager::count_drop() {
 
 LocalBufferManager* ServiceBufferManager::spill_manager() {
   if (spill_ready_.load(std::memory_order_acquire)) return spill_.get();
-  std::lock_guard<std::mutex> lock(spill_mtx_);
+  std::unique_lock<std::shared_timed_mutex> lock(spill_mtx_);
   if (spill_ready_.load(std::memory_order_relaxed)) return spill_.get();
   if (spill_failed_ || spill_file_.empty()) return nullptr;
   auto manager = std::make_unique<LocalBufferManager>();
@@ -428,13 +447,28 @@ LocalBufferManager* ServiceBufferManager::spill_manager() {
   auto& posix = POSIXBypass::get_instance();
   spill_lock_fd_ = posix.open(spill_file_.c_str(), O_RDONLY | O_CLOEXEC);
   if (spill_lock_fd_ >= 0) flock(spill_lock_fd_, LOCK_EX);
-  if (region_ != nullptr &&
-      !region_->ring().announce_spill(spill_file_.c_str(), spill_file_.size()))
-    DFTRACER_LOG_ERROR(
-        "producer/consumer mode: pid %d: no room to announce %s to the "
-        "service; it takes the file in only if this process's HELLO reached "
-        "the ring",
-        owner_pid_, spill_file_.c_str());
+  if (region_ != nullptr && !region_->ring().announce_spill(
+                                spill_file_.c_str(), spill_file_.size())) {
+    auto& ring = region_->ring();
+    auto entry = ring.spill_entry(
+        ring.header()->announced.fetch_add(1, std::memory_order_relaxed));
+    // Written under another name, then renamed: the service never reads half
+    // an entry.
+    const std::string part = entry + ".part";
+    int fd =
+        posix.open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    const size_t len = spill_file_.size() + 1;
+    size_t done = 0;
+    if (fd >= 0) {
+      done = posix.write_all(fd, spill_file_.c_str(), len);
+      posix.close(fd);
+    }
+    if (done == len && posix.rename(part.c_str(), entry.c_str()) != 0) done = 0;
+    if (done < len) {
+      if (fd >= 0) posix.unlink(part.c_str());
+      DFTRACER_LOG_LOSS("cannot announce spill %s", spill_file_.c_str());
+    }
+  }
   if (!app_name.empty()) manager->set_app_name(app_name.c_str());
   if (rank >= 0) manager->set_rank(rank);
   spill_ = std::move(manager);
@@ -446,17 +480,44 @@ LocalBufferManager* ServiceBufferManager::spill_manager() {
   return spill_.get();
 }
 
+void ServiceBufferManager::close_spill_locked(int index, ProcessID process_id) {
+  // A thread past the final wait must not reopen the spill the service may
+  // already have taken in.
+  spill_failed_ = true;
+  if (!spill_ready_.exchange(false, std::memory_order_acq_rel)) return;
+  spill_->finalize(index, process_id);
+  if (spill_lock_fd_ >= 0) {
+    flock(spill_lock_fd_, LOCK_UN);
+    POSIXBypass::get_instance().close(spill_lock_fd_);
+    spill_lock_fd_ = -1;
+  }
+}
+
 template <typename Log>
 bool ServiceBufferManager::spill(Log&& log) {
-  LocalBufferManager* manager = spill_manager();
-  if (manager == nullptr) {
+  // Writes share spill_mtx_ and a close takes it alone, so the spill stays
+  // open while an event goes in.
+  bool written = false;
+  if (spill_manager() != nullptr) {
+    std::shared_lock<std::shared_timed_mutex> lock(spill_mtx_);
+    if (spill_ready_.load(std::memory_order_acquire)) {
+      log(*spill_);
+      written = true;
+    }
+  }
+  if (!written) {
     count_drop();
     return false;
   }
-  log(*manager);
   spilled_.fetch_add(1, std::memory_order_relaxed);
   if (region_ != nullptr)
     region_->ring().header()->spilled.fetch_add(1, std::memory_order_relaxed);
+  // Finalize may have given up waiting for spill_mtx_ while this thread made
+  // the spill: then nobody else closes it. spill_ready_ picks one closer.
+  if (spill_closing_.load(std::memory_order_seq_cst)) {
+    std::lock_guard<std::shared_timed_mutex> lock(spill_mtx_);
+    close_spill_locked(0, owner_pid_);
+  }
   return true;
 }
 
@@ -504,6 +565,7 @@ int ServiceBufferManager::initialize(const char* filename,
     spill_lock_fd_ = -1;
     spill_ready_.store(false, std::memory_order_relaxed);
     spill_failed_ = false;
+    spill_closing_.store(false, std::memory_order_relaxed);
     spilled_.store(0, std::memory_order_relaxed);
     control_dropped_.store(0, std::memory_order_relaxed);
     service_gone_.store(false, std::memory_order_relaxed);
@@ -517,6 +579,17 @@ int ServiceBufferManager::initialize(const char* filename,
              time_metric_units_per_second(config->time_metric) *
              static_cast<double>(DFT_SHM_LIVENESS_CHECK_NS) / 1e9));
   log_file_ = filename == nullptr ? "" : filename;
+  // Absolute, since HELLO and the spill registry hand it to the service,
+  // whose working directory may differ.
+  if (!log_file_.empty() && log_file_[0] != '/') {
+    char cwd[PATH_MAX];
+    POSIXBypass::get_instance().initialize();
+    if (POSIXBypass::get_instance().getcwd(cwd, sizeof(cwd)) != nullptr)
+      log_file_ = std::string(cwd) + "/" + log_file_;
+    else
+      DFTRACER_LOG_LOSS("cannot resolve %s; the service may miss its spill",
+                        log_file_.c_str());
+  }
   spill_file_ = spill_file_for(log_file_);
   hostname_hash_ = hostname_hash == nullptr ? "" : hostname_hash;
   full_wait_ns_ = config->pc_full_wait_us * 1000ULL;
@@ -545,22 +618,21 @@ int ServiceBufferManager::initialize(const char* filename,
 }
 
 int ServiceBufferManager::finalize(int index, ProcessID process_id) {
-  if (!is_ready()) return 0;
-  emit_control(SHM_KIND_GOODBYE,
-               [&](ipc::ByteWriter& w) { w.put(static_cast<int32_t>(index)); });
-  ready.store(false, std::memory_order_release);
-  flush_all(DFT_SHM_FINALIZE_WAIT_NS);
-  if (spill_ready_.load(std::memory_order_acquire)) {
-    // At least 5 so the writer keeps the file: it holds events, not just
-    // the few a short process would otherwise be deleted for.
-    spill_->finalize(std::max(index, 5), process_id);
-    // Complete now: the service may append it to the node trace.
-    if (spill_lock_fd_ >= 0) {
-      flock(spill_lock_fd_, LOCK_UN);
-      POSIXBypass::get_instance().close(spill_lock_fd_);
-      spill_lock_fd_ = -1;
+  if (!ready.exchange(false, std::memory_order_acq_rel)) return 0;
+  flush_all(DFT_SHM_FINAL_WAIT_NS, true);
+  spill_closing_.store(true, std::memory_order_seq_cst);
+  {
+    // Timed: a signal handler may finalize while this thread makes the spill.
+    std::unique_lock<std::shared_timed_mutex> lock(
+        spill_mtx_, std::chrono::nanoseconds(DFT_SHM_FINAL_WAIT_NS));
+    if (!lock.owns_lock()) {
+      DFTRACER_LOG_LOSS("finalize: spill file busy, its events may be lost");
+    } else {
+      close_spill_locked(index, process_id);
     }
   }
+  emit_control(SHM_KIND_GOODBYE,
+               [&](ipc::ByteWriter& w) { w.put(static_cast<int32_t>(index)); });
   const uint64_t spilled_events = spilled();
   const uint64_t lost = dropped();
   const uint64_t control = control_dropped_.load(std::memory_order_relaxed);
@@ -580,24 +652,55 @@ int ServiceBufferManager::finalize(int index, ProcessID process_id) {
 void ServiceBufferManager::flush() {
   if (!is_ready()) return;
   flush_all(DFT_SHM_FINALIZE_WAIT_NS);
+  std::lock_guard<std::shared_timed_mutex> lock(spill_mtx_);
   if (spill_ready_.load(std::memory_order_acquire)) spill_->flush();
 }
 
-void ServiceBufferManager::flush_all(uint64_t wait_ns) {
+void ServiceBufferManager::flush_all(uint64_t wait_ns, bool final) {
   const uint64_t deadline = ipc::monotonic_ns() + wait_ns;
   std::lock_guard<std::mutex> lock(slots_mtx_);
   // One barrier for every slot rather than one per claim().
   bool fenced = false;
   if (fenced_) {
     for (auto& slot : slots_) slot->claim.store(1, std::memory_order_relaxed);
-    fenced = fence_all();
+    do {
+      fenced = fence_all();
+    } while (!fenced && errno == EINTR);
+    if (!fenced) {
+      // Unfenced, busy may read stale: leave every block to the service.
+      const int err = errno;
+      for (auto& slot : slots_) slot->claim.store(0, std::memory_order_release);
+      if (final) {
+        DFTRACER_LOG_LOSS(
+            "finalize: slot fence failed (%s); the service takes over the "
+            "open blocks of %zu threads, events in a log call may be lost",
+            std::strerror(err), slots_.size());
+      }
+      return;
+    }
   }
   for (auto& slot : slots_) {
+    if (slot.get() == tl_slot && inside(slot.get())) {
+      // This thread is inside a log call (a signal handler finalizes): it
+      // cannot leave it while we wait. The service takes over its block.
+      if (fenced_) slot->claim.store(0, std::memory_order_release);
+      DFTRACER_LOG_WARN("finalize inside a log call on thread %d",
+                        static_cast<int>(slot->tid));
+      continue;
+    }
     // A thread inside a log call holds its slot only briefly: wait for it
     // rather than leave its block for the service to take over.
     if (fenced_ ? !await_claim(slot.get(), fenced, deadline)
-                : !claim(slot.get(), deadline))
+                : !claim(slot.get(), deadline)) {
+      if (final) {
+        DFTRACER_LOG_LOSS(
+            "finalize: thread %d stayed in a log call for %llu ms; its event "
+            "may be lost",
+            static_cast<int>(slot->tid),
+            static_cast<unsigned long long>(wait_ns / 1000000));
+      }
       continue;
+    }
     if (slot->producer) slot->producer->flush();
     unclaim(slot.get());
   }
@@ -618,7 +721,11 @@ uint64_t ServiceBufferManager::dropped() {
 void ServiceBufferManager::set_app_name(const char* name) {
   BufferManager::set_app_name(name);
   if (!is_ready() || name == nullptr) return;
-  if (spill_ready_.load(std::memory_order_acquire)) spill_->set_app_name(name);
+  {
+    std::lock_guard<std::shared_timed_mutex> lock(spill_mtx_);
+    if (spill_ready_.load(std::memory_order_acquire))
+      spill_->set_app_name(name);
+  }
   emit_control(SHM_KIND_SET_APP_NAME, [&](ipc::ByteWriter& w) {
     w.put_bytes(name, std::strlen(name));
   });
@@ -627,7 +734,10 @@ void ServiceBufferManager::set_app_name(const char* name) {
 void ServiceBufferManager::set_rank(const int& r) {
   BufferManager::set_rank(r);
   if (!is_ready()) return;
-  if (spill_ready_.load(std::memory_order_acquire)) spill_->set_rank(r);
+  {
+    std::lock_guard<std::shared_timed_mutex> lock(spill_mtx_);
+    if (spill_ready_.load(std::memory_order_acquire)) spill_->set_rank(r);
+  }
   emit_control(SHM_KIND_SET_RANK,
                [&](ipc::ByteWriter& w) { w.put(static_cast<int32_t>(r)); });
 }
@@ -636,23 +746,25 @@ bool ServiceBufferManager::log_data_event(
     int index, std::string_view event_name, std::string_view category,
     TraceEventType type, TimeResolution start_time, TimeResolution duration,
     const dftracer::EventDraft* args, ProcessID process_id, ThreadID tid) {
-  if (!is_ready()) return false;
+  EventSlot event(*this);
+  if (!event.slot) return false;
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(BUFFER));
   const uint8_t flags = static_cast<uint8_t>(
       event_flags_ |
       (dftracer::event_type_aggregatable(type) ? 0 : SHM_EVENT_NO_AGGREGATE) |
       (args != nullptr ? SHM_EVENT_HAS_METADATA : 0));
-  // A full ring, or an event too large for the compact form, takes the
-  // DATA path, which waits for room and else spills.
-  if (emit_compact(index, event_name, category, type, start_time, duration,
-                   args, process_id, tid, flags))
-    return true;
-  if (emit(SHM_KIND_DATA, [&](ipc::ByteWriter& w) {
-        ipc::encode_event_entries(w, index, event_name, category, type,
-                                  start_time, duration, args, process_id, tid,
-                                  flags);
-      }))
-    return true;
+  const size_t bound = compact::Encoder::bound(event_name, category, args);
+  if (bound <= DFTRACER_SERIALIZATION_EVENT_MAX) {
+    if (emit_compact(event.slot, bound, index, event_name, category, type,
+                     start_time, duration, args, process_id, tid, flags))
+      return true;
+    if (emit(event.slot, SHM_KIND_DATA, [&](ipc::ByteWriter& w) {
+          ipc::encode_event_entries(w, index, event_name, category, type,
+                                    start_time, duration, args, process_id, tid,
+                                    flags);
+        }))
+      return true;
+  }
   bool logged = false;
   spill([&](LocalBufferManager& m) {
     logged = m.log_data_event(index, event_name, category, type, start_time,
@@ -668,27 +780,26 @@ bool ServiceBufferManager::log_site_event(const dftracer::SiteEvent& e) {
 inline __attribute__((always_inline)) bool
 ServiceBufferManager::log_site_inline(const dftracer::SiteEvent& e,
                                       bool slot_tid) {
-  if (!is_ready() || region_ == nullptr) return false;
   const dftracer::SiteInfo& info = *e.info;
   const size_t bound = info.bound;
-  if (bound + sizeof(ipc::RecordHeader) > DFT_SHM_MAX_RECORD_LENGTH)
-    return false;
+  if (bound > DFTRACER_SERIALIZATION_EVENT_MAX) return false;
   // Phases are counted only for an event logged here: a miss is counted by
   // the log_data_event() that follows.
   DFTRACER_PROFILE_BEGIN(buffer_frame);
+  DFTRACER_PROFILE_BEGIN(store_frame);
+  Slot* slot = acquire_slot();
+  if (!slot || region_ == nullptr || !alive(slot, e.start_time) ||
+      spilling(slot)) {
+    if (slot) release_slot(slot);
+    DFTRACER_PROFILE_END(store_frame, DFTRACER_PROFILE_PHASE(STORE), false);
+    DFTRACER_PROFILE_END(buffer_frame, DFTRACER_PROFILE_PHASE(BUFFER), false);
+    return false;
+  }
   const uint8_t flags = static_cast<uint8_t>(
       event_flags_ |
       (dftracer::event_type_aggregatable(info.type) ? 0
                                                     : SHM_EVENT_NO_AGGREGATE) |
       SHM_EVENT_HAS_METADATA);
-  DFTRACER_PROFILE_BEGIN(store_frame);
-  Slot* slot = acquire_slot();
-  if (!alive(slot, e.start_time) || spilling(slot)) {
-    release_slot(slot);
-    DFTRACER_PROFILE_END(store_frame, DFTRACER_PROFILE_PHASE(STORE), false);
-    DFTRACER_PROFILE_END(buffer_frame, DFTRACER_PROFILE_PHASE(BUFFER), false);
-    return false;
-  }
   ipc::RingProducer& producer = *slot->producer;
   ipc::Reservation r;
   size_t capacity = 0;
@@ -734,9 +845,10 @@ void ServiceBufferManager::log_counter_event(
     int index, ConstEventNameType name, ConstEventNameType category,
     TraceEventType type, TimeResolution start_time, ProcessID process_id,
     ThreadID thread_id, dftracer::Metadata* metadata) {
-  if (!is_ready()) return;
+  EventSlot event(*this);
+  if (!event.slot) return;
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(BUFFER));
-  if (emit(SHM_KIND_COUNTER, [&](ipc::ByteWriter& w) {
+  if (emit(event.slot, SHM_KIND_COUNTER, [&](ipc::ByteWriter& w) {
         ipc::encode_event(w, index, name, category, type, start_time, 0,
                           metadata, process_id, thread_id, event_flags_);
       })) {
@@ -754,9 +866,10 @@ void ServiceBufferManager::log_record(ConstEventNameType record_name,
                                       const dftracer::Metadata* fields,
                                       TraceEventType type, ProcessID process_id,
                                       ThreadID tid) {
-  if (!is_ready()) return;
+  EventSlot event(*this);
+  if (!event.slot) return;
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(BUFFER));
-  if (emit(SHM_KIND_RECORD, [&](ipc::ByteWriter& w) {
+  if (emit(event.slot, SHM_KIND_RECORD, [&](ipc::ByteWriter& w) {
         ipc::encode_record(w, record_name, fields, type, process_id, tid);
       }))
     return;
@@ -771,9 +884,10 @@ void ServiceBufferManager::log_metadata_event(ConstEventNameType name,
                                               TraceEventType type,
                                               ProcessID process_id,
                                               ThreadID tid, bool is_string) {
-  if (!is_ready()) return;
+  EventSlot event(*this);
+  if (!event.slot) return;
   DFTRACER_PROFILE_SCOPE(DFTRACER_PROFILE_PHASE(BUFFER));
-  if (emit(SHM_KIND_METADATA, [&](ipc::ByteWriter& w) {
+  if (emit(event.slot, SHM_KIND_METADATA, [&](ipc::ByteWriter& w) {
         ipc::encode_metadata_event(w, name, value, record_name, type,
                                    process_id, tid, is_string);
       }))

@@ -1,5 +1,5 @@
 #include <dftracer/core/df_logger.h>
-#include <pthread.h>
+#include <dftracer/core/utils/fork_hooks.h>
 
 #include <new>
 template <>
@@ -11,19 +11,7 @@ std::atomic<DFTLogger*> DFTLogger::fork_owner_{nullptr};
 
 namespace {
 __attribute__((constructor)) void register_logger_fork_handlers() {
-  pthread_atfork(
-      [] {
-        auto* l = DFTLogger::fork_owner_.load(std::memory_order_acquire);
-        if (l != nullptr) l->lock_for_fork();
-      },
-      [] {
-        auto* l = DFTLogger::fork_owner_.load(std::memory_order_acquire);
-        if (l != nullptr) l->unlock_in_parent();
-      },
-      [] {
-        auto* l = DFTLogger::fork_owner_.load(std::memory_order_acquire);
-        if (l != nullptr) l->reset_in_child();
-      });
+  dftracer::register_fork_hooks<DFTLogger, DFTLogger::fork_owner_>();
 }
 }  // namespace
 

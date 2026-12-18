@@ -13,6 +13,7 @@
 #include <dftracer/service/pipeline/consumer_scaler.h>
 #include <dftracer/service/pipeline/cpu_placer.h>
 #include <dftracer/service/pipeline/node_trace_file.h>
+#include <limits.h>
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -108,6 +109,8 @@ class RingSink {
       clients_ = std::make_unique<ClientTable>(options_.hostname_hash);
     }
     auto* header = region_->ring().header();
+    header->service_start_time = ipc::monotonic_ns();
+    header->announced.store(0, std::memory_order_relaxed);
     header->service_pid = static_cast<int32_t>(getpid());
     header->heartbeat_ns.store(ipc::monotonic_ns(), std::memory_order_relaxed);
     stop_.store(false, std::memory_order_relaxed);
@@ -192,10 +195,28 @@ class RingSink {
     if (claimer_ != nullptr) {
       uint64_t seq;
       uint32_t pid;
-      while (claimer_->claim(seq)) process_block(0, seq, false);
-      while (claimer_->take_over(seq, ipc::monotonic_ns(), pid)) {
-        ++per_thread_[0].taken;
-        process_block(0, seq, true);
+      const auto deadline = ipc::monotonic_ns() + DFT_SHM_FINALIZE_WAIT_NS;
+      for (;;) {
+        while (claimer_->claim(seq)) process_block(0, seq, false);
+        while (claimer_->take_over(seq, ipc::monotonic_ns(), pid)) {
+          ++per_thread_[0].taken;
+          process_block(0, seq, true);
+        }
+        if (!claimer_->backlog_blocks()) break;
+        if (ipc::monotonic_ns() >= deadline) {
+          const auto& ring = region_->ring();
+          const auto head = header->head.load(std::memory_order_acquire);
+          for (auto i = claimer_->tail(); i < head; ++i) {
+            const auto& block = ring.block(i);
+            if (block.armed.load(std::memory_order_acquire) == ring.epoch(i)) {
+              DFTRACER_LOG_WARN("stop left block %llu held by pid %u",
+                                static_cast<unsigned long long>(i),
+                                block.owner_pid.load());
+            }
+          }
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
       if (clients_ != nullptr) {
         for (auto& process : clients_->take_all()) finish(0, *process);
@@ -249,8 +270,7 @@ class RingSink {
       std::fprintf(
           stderr,
           "[DFTRACER] ring %s: %llu events did not fit in the ring; %u spill "
-          "files (%.1f MB) appended to the node trace, %u left in place (still "
-          "being written)%s\n",
+          "files (%.1f MB) appended to the node trace, %u left in place%s\n",
           region_->name().c_str(), static_cast<unsigned long long>(spilled),
           spill_appended_, spill_bytes_ * 1e-6, spill_left_,
           spilled != 0 ? "; the service fell behind (more "
@@ -325,21 +345,82 @@ class RingSink {
     region_->ring().for_each_spill([&](const char* path, uint32_t length) {
       files.emplace(path, length);
     });
+    const auto& ring = region_->ring();
+    const auto count = ring.header()->announced.load(std::memory_order_acquire);
+    // One deadline for all entries: the count goes up before a producer
+    // renames its entry in.
+    const auto rename_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    for (uint32_t i = 0; i < count; ++i) {
+      auto entry = ring.spill_entry(i);
+      auto open_entry = [&entry] {
+        return ::open(entry.c_str(),
+                      O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+      };
+      int fd = open_entry();
+      while (fd < 0 && errno == ENOENT &&
+             std::chrono::steady_clock::now() < rename_deadline) {
+        ::usleep(10000);
+        fd = open_entry();
+      }
+      // A producer that died before its rename leaves the part file. Remove
+      // it first: if it was already gone, its rename may have just landed.
+      if (fd < 0 && ::unlink((entry + ".part").c_str()) != 0 && errno == ENOENT)
+        fd = open_entry();
+      struct stat st;
+      char path[PATH_MAX];
+      size_t done = 0;
+      if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+          st.st_uid == geteuid()) {
+        while (done < sizeof(path)) {
+          auto n = ::read(fd, path + done, sizeof(path) - done);
+          if (n < 0 && errno == EINTR) continue;
+          if (n <= 0) break;
+          done += n;
+        }
+        ::unlink(entry.c_str());
+      }
+      if (fd >= 0) ::close(fd);
+      if (done > 1 && path[done - 1] == 0)
+        files.emplace(path, done - 1);
+      else {
+        // Its spill file stays on disk, unread.
+        DFTRACER_LOG_LOSS("cannot read spill entry %s", entry.c_str());
+        ++spill_left_;
+      }
+    }
     if (!options_.own_spill_file.empty()) files.insert(options_.own_spill_file);
     for (const std::string& path : files) {
-      const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-      if (fd < 0) continue;  // that producer never spilled
+      const int fd =
+          ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+      if (fd < 0) {
+        if (errno != ENOENT) {
+          DFTRACER_LOG_LOSS("cannot open spill %s: %s", path.c_str(),
+                            std::strerror(errno));
+          ++spill_left_;
+        }
+        continue;
+      }
       if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         ++spill_left_;
         ::close(fd);
         continue;
       }
-      spill_bytes_ += file_.append_members(path);
-      // A member cut short by a producer that died cannot be recovered;
-      // everything complete is in the node trace now.
-      ::unlink(path.c_str());
+      const uint64_t before = spill_bytes_;
+      if (file_.append_members(fd, spill_bytes_) &&
+          ::unlink(path.c_str()) == 0) {
+        ++spill_appended_;
+      } else {
+        ++spill_left_;
+        // Its complete members may be in the node trace already: a replay
+        // by hand would write them twice.
+        std::fprintf(stderr,
+                     "[DFTRACER] spill %s kept; %llu bytes of it are already "
+                     "in the node trace\n",
+                     path.c_str(),
+                     static_cast<unsigned long long>(spill_bytes_ - before));
+      }
       ::close(fd);
-      ++spill_appended_;
     }
   }
 
@@ -404,7 +485,9 @@ class RingSink {
   static bool decode_compact(DrainScratch& s, const uint8_t* payload,
                              uint32_t bytes) {
     if (s.compact_ok && s.compact.event(payload, bytes, s.event)) return true;
-    s.compact_ok = false;
+    // A missing header consumes no deltas. Later errors can mutate the
+    // dictionary.
+    if (bytes >= 2) s.compact_ok = false;
     return false;
   }
 
@@ -647,7 +730,9 @@ class RingSink {
       place(now);
     if (clients_ != nullptr && now >= next_reap_) {
       next_reap_ = now + 1000000000ULL;
-      for (auto& process : clients_->take_finished(now, 2 * options_.flush_ns))
+      for (auto& process : clients_->take_finished(
+               now, 2 * options_.flush_ns,
+               [&](uint32_t pid) { return claimer_->pending(pid); }))
         finish(0, *process);
     }
   }

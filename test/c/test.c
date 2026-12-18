@@ -55,7 +55,7 @@ int main(int argc, char* argv[]) {
     _exit(1);
   }
   int status = -1;
-  waitpid(child_pid, &status, WEXITED);
+  waitpid(child_pid, &status, 0);
   fclose(fh);
   DFTRACER_C_FINI();
   return 0;

@@ -172,11 +172,9 @@ while read -r name tag url; do
   mkdir -p "$build"
 
   if [ "$name" = "gotcha" ]; then
-    # GOTCHA builds with -D_POSIX_C_SOURCE and calls getpagesize(), which glibc
-    # 2.34 and newer then leave undeclared; gcc 14 rejects that.
-    wrappers="$src/src/libc_wrappers.h"
-    grep -q "extern int getpagesize" "$wrappers" ||
-      sed -i 's/^#define gotcha_getpagesize getpagesize$/extern int getpagesize(void);\n&/' "$wrappers"
+    # The fixes no GOTCHA release has yet, as in a source build.
+    (cd "$src" && "$CMAKE" -DGIT_EXECUTABLE="$(command -v git)" \
+      -P "$PROJECT_DIR/cmake/modules/DFTracerGotchaPatch.cmake")
   fi
 
   IFS=';' read -r -a extra <<<"$(dep_args "$name")"
@@ -195,8 +193,8 @@ while read -r name tag url; do
     -o -iname 'LGPL*' -o -iname 'NOTICE*' \) -exec cp {} "$lic/" \;
   echo "$name $tag $url" >"$lic/SOURCE"
   if [ "$name" = "gotcha" ]; then
-    echo "Built with the getpagesize declaration that" \
-      "scripts/wheel/build_deps.sh adds to src/libc_wrappers.h." >>"$lic/SOURCE"
+    echo "Built with the patches in dftracer's" \
+      "cmake/modules/gotcha-patches." >>"$lic/SOURCE"
   fi
 done <"$MANIFEST"
 

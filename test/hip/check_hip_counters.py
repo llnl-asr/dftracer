@@ -6,6 +6,7 @@ Checks that:
 1. There is a GPU_COUNTER event of a fill kernel for each memset of the test.
 2. Each GPU_COUNTER event has type 4 (HIP), its dispatch id, positive grid and
    workgroup sizes and a positive value for every counter on the command line.
+   It is on the launching thread (see --no-tids below).
 3. The dispatch ids start at 1 and have no gap: every launch got its record.
 4. Counter mode traced no other HIP event.
 
@@ -13,7 +14,11 @@ Only the newest trace that matches the glob is read, so a trace of an older
 run cannot pass the check. A line that is not JSON fails the check.
 
 Usage: check_hip_counters.py <min-launches> <counter>[,<counter>...] <trace-glob>
-                             [<status-file>]
+                             [<status-file>] [--no-tids]
+
+With --no-tids (a run with DFTRACER_DISABLE_TIDS=1), each event must have
+"tid" 0 and "args.tid" equal to its pid. Without it, "tid" must equal the pid
+and args must have no "tid".
 
 The workload writes "ran <pid>" or "skipped" to <status-file> before it
 starts. With it, the check skips when the workload skipped and reads only the
@@ -94,7 +99,7 @@ def load_events(path):
         raise BadTrace(f"cannot read the file: {error}") from error
 
 
-def check_trace(path, min_launches, counters, events=None):
+def check_trace(path, min_launches, counters, events=None, no_tids=False):
     if events is None:
         try:
             events = load_events(path)
@@ -141,6 +146,19 @@ def check_trace(path, min_launches, counters, events=None):
             if args[key] <= 0:
                 print(f"ERROR: {key} is not positive: {event}", file=sys.stderr)
                 return False
+        # The workload launches from its main thread, whose tid is the pid.
+        # With thread ids off the event tid is 0 and args.tid holds it.
+        pid = event.get("pid")
+        if no_tids:
+            on_launcher = event.get("tid") == 0 and args.get("tid") == pid
+        else:
+            on_launcher = event.get("tid") == pid and "tid" not in args
+        if pid is None or not on_launcher:
+            print(
+                f"ERROR: {CATEGORY} event not on the launching thread: {event}",
+                file=sys.stderr,
+            )
+            return False
         for counter in counters:
             if not is_positive_number(args[counter]):
                 print(
@@ -165,43 +183,56 @@ def check_trace(path, min_launches, counters, events=None):
     return True
 
 
-def check_run(status_path, paths, min_launches, counters):
+def run_trace(status_path, paths):
+    """Return (exit code, path, events) of the run that wrote status_path.
+
+    The exit code is None when the run's trace was found.
+    """
     if not os.path.exists(status_path):
         print(f"ERROR: no status file {status_path}", file=sys.stderr)
-        return 1
+        return 1, None, None
     with open(status_path) as handle:
         status = handle.read().split()
     if status == ["skipped"]:
         print("The HIP workload found no usable GPU and was skipped.")
-        return SKIP_EXIT_CODE
+        return SKIP_EXIT_CODE, None, None
     if len(status) != 2 or status[0] != "ran" or not status[1].isdigit():
         print(f"ERROR: bad status file: {status}", file=sys.stderr)
-        return 1
+        return 1, None, None
     pid = int(status[1])
     for path in paths:
         try:
             events = load_events(path)
         except BadTrace as error:
             print(f"ERROR: {path}: {error}", file=sys.stderr)
-            return 1
+            return 1, None, None
         if any(e.get("pid") == pid for e in events):
             if any(e.get("pid") not in (pid, None) for e in events):
                 print(f"ERROR: {path} mixes pids", file=sys.stderr)
-                return 1
-            return 0 if check_trace(path, min_launches, counters, events) else 1
+                return 1, None, None
+            return None, path, events
     print(f"ERROR: the workload ran as pid {pid} but wrote no trace", file=sys.stderr)
-    return 1
+    return 1, None, None
+
+
+def check_run(status_path, paths, min_launches, counters, no_tids=False):
+    code, path, events = run_trace(status_path, paths)
+    if code is not None:
+        return code
+    return 0 if check_trace(path, min_launches, counters, events, no_tids) else 1
 
 
 def main():
-    if len(sys.argv) not in (4, 5):
+    argv = [a for a in sys.argv if a != "--no-tids"]
+    no_tids = len(argv) != len(sys.argv)
+    if len(argv) not in (4, 5):
         print(__doc__, file=sys.stderr)
         return 2
-    min_launches = int(sys.argv[1])
-    counters = [c for c in sys.argv[2].split(",") if c]
-    paths = glob.glob(sys.argv[3])
-    if len(sys.argv) == 5:
-        return check_run(sys.argv[4], paths, min_launches, counters)
+    min_launches = int(argv[1])
+    counters = [c for c in argv[2].split(",") if c]
+    paths = glob.glob(argv[3])
+    if len(argv) == 5:
+        return check_run(argv[4], paths, min_launches, counters, no_tids)
     if not paths:
         if gpu_usable():
             print(f"ERROR: no trace, but {KFD_DEVICE} is usable", file=sys.stderr)
@@ -209,7 +240,7 @@ def main():
         print("No trace found; the HIP workload was skipped.")
         return SKIP_EXIT_CODE
     newest = max(paths, key=os.path.getmtime)
-    return 0 if check_trace(newest, min_launches, counters) else 1
+    return 0 if check_trace(newest, min_launches, counters, no_tids=no_tids) else 1
 
 
 if __name__ == "__main__":

@@ -80,5 +80,15 @@ if __name__ == "__main__":
         assert not name[0].isdigit(), f"kernel id left in name: {name}"
         assert not name.endswith(".kd"), f".kd suffix left in name: {name}"
         assert "kernel_id" in event["args"], f"no args.kernel_id: {line}"
+        assert "dispatch_id" in event["args"], f"no args.dispatch_id: {line}"
+        for key in (
+            "grid_x",
+            "grid_y",
+            "grid_z",
+            "workgroup_x",
+            "workgroup_y",
+            "workgroup_z",
+        ):
+            assert event["args"].get(key, 0) > 0, f"no positive args.{key}: {line}"
     if "HIP_RUNTIME_API" in data:
         assert dispatches > 0, "HIP run traced no KERNEL_DISPATCH events"

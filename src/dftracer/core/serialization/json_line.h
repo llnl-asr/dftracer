@@ -4,6 +4,7 @@
 #include <dftracer/core/common/cpp_typedefs.h>
 #include <dftracer/core/common/datastructure.h>
 #include <dftracer/core/common/enumeration.h>
+#include <dftracer/core/common/event_draft.h>
 #include <dftracer/core/common/typedef.h>
 #include <dftracer/core/serialization/line_format.h>
 #include <dftracer/core/serialization/packed_json.h>
@@ -65,43 +66,59 @@ class JsonLines {
                 ConstEventNameType category, TraceEventType type,
                 TracePhaseType phase_type, TimeResolution start_time,
                 ProcessID process_id, ThreadID thread_id,
-                dftracer::Metadata* metadata);
+                dftracer::Metadata* metadata, std::string* overflow);
 
  public:
   JsonLines() = default;
   HashType hostname() const { return hostname_hash; }
   size_t initialize(char* buffer, HashType hostname_hash);
+  // Each writer below writes one line into a buffer of
+  // DFTRACER_SERIALIZATION_EVENT_MAX bytes and returns its size. A longer line
+  // goes whole into `overflow`, and 0 is returned; without one it is cut.
+
   // A data event, written straight from its decoded record.
-  size_t data(char* out, const ipc::DecodedEvent& event) const;
+  size_t data(char* out, const ipc::DecodedEvent& event,
+              std::string* overflow = nullptr) const;
+  // The same line straight from the event's fields and draft, for an event
+  // too large for a record: no binary form, so no size limit.
+  size_t data(char* out, int index, std::string_view name,
+              std::string_view category, TraceEventType type,
+              TimeResolution start_time, TimeResolution duration,
+              const EventDraft* args, ProcessID process_id, ThreadID thread_id,
+              uint8_t flags, std::string* overflow) const;
   // The same line, with the text of `shape` (compact::Decoder::shape(), or
   // ShapeLines::kNoShape) taken from `lines`.
   size_t data(char* out, const ipc::DecodedEvent& event, ShapeLines& lines,
-              size_t shape) const;
+              size_t shape, std::string* overflow = nullptr) const;
   // record_name is the metadata record kind (PR, FH, HH, SH, CM), not a phase.
   size_t metadata(char* buffer, ConstEventNameType name,
                   ConstEventNameType value, ConstEventNameType record_name,
                   TraceEventType type, ProcessID process_id, ThreadID thread_id,
-                  bool is_string = true);
+                  bool is_string = true, std::string* overflow = nullptr);
   // A metadata record whose args are named fields. `fields` is the inside of
   // the args object after hhash, e.g. "\"id\":\"8f0d...\",\"store\":3" -- the
   // caller guarantees it is valid JSON (records from the ring are written by
   // metadata_json).
   size_t record(char* buffer, ConstEventNameType record_name,
                 const char* fields, TraceEventType type, ProcessID process_id,
-                ThreadID thread_id);
+                ThreadID thread_id, std::string* overflow = nullptr);
   // The same from a record's Metadata, written straight into the line.
   size_t record(char* buffer, ConstEventNameType record_name,
                 const Metadata* fields, TraceEventType type,
-                ProcessID process_id, ThreadID thread_id);
+                ProcessID process_id, ThreadID thread_id,
+                std::string* overflow = nullptr);
   size_t counter(char* buffer, int index, ConstEventNameType name,
                  ConstEventNameType category, TraceEventType type,
                  TimeResolution start_time, ProcessID process_id,
-                 ThreadID thread_id, dftracer::Metadata* metadata);
+                 ThreadID thread_id, dftracer::Metadata* metadata,
+                 std::string* overflow = nullptr);
   // A COUNTER record from the decoded event: every field, no args when none.
-  size_t counter(char* out, const ipc::DecodedEvent& event) const;
+  size_t counter(char* out, const ipc::DecodedEvent& event,
+                 std::string* overflow = nullptr) const;
 };
 
-inline size_t JsonLines::data(char* out, const ipc::DecodedEvent& e) const {
+inline size_t JsonLines::data(char* out, const ipc::DecodedEvent& e,
+                              std::string* overflow) const {
   const ipc::EventHead& h = e.head;
   const bool has_metadata = (h.flags & SHM_EVENT_HAS_METADATA) != 0;
   const bool include = (h.flags & SHM_EVENT_INC_METADATA) != 0;
@@ -112,7 +129,7 @@ inline size_t JsonLines::data(char* out, const ipc::DecodedEvent& e) const {
     args = false;
     for (const auto& v : e.values) args = args || packed_json::is_relations(v);
   }
-  packed_json::Line w(out);
+  packed_json::Line w(out, overflow);
   line_format::append<packed_json::DataHead>(
       w, h.index, e.name, e.category, static_cast<unsigned>(h.type),
       h.process_id, h.thread_id, h.start_time, h.duration,
@@ -130,13 +147,74 @@ inline size_t JsonLines::data(char* out, const ipc::DecodedEvent& e) const {
   return w.finish("JsonLines.data", h.index);
 }
 
+inline size_t JsonLines::data(char* out, int index, std::string_view name,
+                              std::string_view category, TraceEventType type,
+                              TimeResolution start_time,
+                              TimeResolution duration, const EventDraft* args,
+                              ProcessID process_id, ThreadID thread_id,
+                              uint8_t flags, std::string* overflow) const {
+  const bool include = (flags & SHM_EVENT_INC_METADATA) != 0;
+  const auto keep = [include](const EventDraft::Entry& e) {
+    return include ||
+           (e.tag() == SHM_VALUE_RAW_JSON && e.key_view() == DFT_RELATIONS_ARG);
+  };
+  const uint32_t count = args != nullptr ? args->count() : 0;
+  const EventDraft::Entry* es = args != nullptr ? args->entries() : nullptr;
+  bool has_args = args != nullptr && (flags & SHM_EVENT_HAS_METADATA) != 0;
+  if (has_args && !include) {
+    has_args = false;
+    for (uint32_t i = 0; i < count && !has_args; ++i) has_args = keep(es[i]);
+  }
+  packed_json::Line w(out, overflow);
+  line_format::append<packed_json::DataHead>(
+      w, index, name, category, static_cast<unsigned>(type), process_id,
+      thread_id, start_time, duration,
+      static_cast<unsigned>(TracePhaseType::TRACE_PHASE_COMPLETE));
+  if (has_args) {
+    line_format::append<packed_json::ArgsHead>(w, hostname_hash);
+    for (uint32_t i = 0; i < count; ++i) {
+      const EventDraft::Entry& e = es[i];
+      if (!keep(e)) continue;
+      w.raw(",\"");
+      w.escaped(e.key_view());
+      w.raw("\":");
+      switch (e.tag()) {
+        case SHM_VALUE_INT:
+          w.i64(static_cast<int64_t>(e.bits));
+          break;
+        case SHM_VALUE_UINT:
+          w.u64(e.bits);
+          break;
+        case SHM_VALUE_DOUBLE: {
+          double d;
+          std::memcpy(&d, &e.bits, sizeof(d));
+          w.f64(d);
+          break;
+        }
+        case SHM_VALUE_STRING:
+          w.raw("\"");
+          w.escaped(e.value_view());
+          w.raw("\"");
+          break;
+        case SHM_VALUE_RAW_JSON:
+          w.raw(e.value_view());
+          break;
+      }
+    }
+    w.raw("}");
+  }
+  w.raw("}");
+  return w.finish("JsonLines.data", index);
+}
+
 inline size_t JsonLines::data(char* out, const ipc::DecodedEvent& e,
-                              ShapeLines& lines, size_t shape) const {
+                              ShapeLines& lines, size_t shape,
+                              std::string* overflow) const {
   const ipc::EventHead& h = e.head;
   const bool has_metadata = (h.flags & SHM_EVENT_HAS_METADATA) != 0;
   const bool include = (h.flags & SHM_EVENT_INC_METADATA) != 0;
   if (shape == ShapeLines::kNoShape || (has_metadata && !include))
-    return data(out, e);
+    return data(out, e, overflow);
   using line_format::Text;
   if (shape >= lines.shapes_.size()) lines.shapes_.resize(shape + 1);
   ShapeLines::Shape& sh = lines.shapes_[shape];
@@ -172,7 +250,7 @@ inline size_t JsonLines::data(char* out, const ipc::DecodedEvent& e,
   // A decoder shape fixes the tag of each value, so only the count is
   // checked.
   if (sh.type != h.type || sh.tags.size() != e.values.size())
-    return data(out, e);
+    return data(out, e, overflow);
   if (lines.hostname_ != hostname_hash || lines.no_args_.empty()) {
     const std::string ph = std::to_string(
         static_cast<unsigned>(TracePhaseType::TRACE_PHASE_COMPLETE));
@@ -197,10 +275,11 @@ inline size_t JsonLines::data(char* out, const ipc::DecodedEvent& e,
   const ipc::DecodedValue* values = e.values.data();
   size_t bound = sh.fixed + lines.ids_.size() + 20 + lines.args_head_.size();
   for (uint32_t i : sh.strings) bound += 6 * values[i].s.size();
-  // Line cuts text at DFTRACER_SERIALIZATION_EVENT_MAX - 2 bytes; bound
+  // Line holds DFTRACER_SERIALIZATION_EVENT_MAX - 2 bytes of text; bound
   // also counts the newline. A line that may not fit takes the full path,
   // which writes the same text.
-  if (bound > DFTRACER_SERIALIZATION_EVENT_MAX - 2) return data(out, e);
+  if (bound > DFTRACER_SERIALIZATION_EVENT_MAX - 2)
+    return data(out, e, overflow);
   using line_format::detail::emit;
   char* p = emit(out, "{\"id\":");
   p = emit(p, static_cast<int64_t>(h.index));
@@ -269,9 +348,10 @@ inline size_t JsonLines::data(char* out, const ipc::DecodedEvent& e,
   return static_cast<size_t>(p - out);
 }
 
-inline size_t JsonLines::counter(char* out, const ipc::DecodedEvent& e) const {
+inline size_t JsonLines::counter(char* out, const ipc::DecodedEvent& e,
+                                 std::string* overflow) const {
   const ipc::EventHead& h = e.head;
-  packed_json::Line w(out);
+  packed_json::Line w(out, overflow);
   packed_json::series_head(w, e.name, e.category, h.type,
                            TracePhaseType::TRACE_PHASE_COUNTER, h.start_time,
                            h.process_id, h.thread_id);

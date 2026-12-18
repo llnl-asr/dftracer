@@ -1035,12 +1035,8 @@ The check compares name, category, type, phase and args as multisets, the
 same set of event ids, and the same total aggregated count. Pids, tids,
 timestamps and durations are ignored.
 
-Two kinds of process are reported but not compared, because the in-process
-run has no trace of them:
-
-* processes that never finalized;
-* processes with fewer than 5 events, whose trace file ``STDIOWriter``
-  deletes.
+Processes that never finalized are reported but not compared, because the
+in-process run has no complete trace of them.
 
 ``test/pc/run_pc_golden.sh`` does the same for a multi-threaded load with
 aggregation off and on.
