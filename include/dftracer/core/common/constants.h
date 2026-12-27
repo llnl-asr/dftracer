@@ -110,6 +110,9 @@ static const uint64_t DFT_SHM_DEFAULT_FULL_WAIT_US = 0;
 // After a thread found the ring full, it spills straight away (without
 // encoding for the ring) for this long, then tries the ring again.
 static const uint64_t DFT_SHM_SPILL_RETRY_NS = 1000000ULL;
+// A thread adds its spills to the segment's count this many at a time: with
+// one shared add per event, every spilling CPU of the node waits for the line.
+static const uint64_t DFT_SHM_SPILL_COUNT_BATCH = 256;
 // An event is encoded straight into the room its producer's block has left;
 // a block with less than this left is published and a new one claimed first.
 static const size_t DFT_SHM_DIRECT_MIN_BYTES = 512;

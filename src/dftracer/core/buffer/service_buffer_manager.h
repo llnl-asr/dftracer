@@ -79,6 +79,11 @@ class ServiceBufferManager : public BufferManager {
   // With `slot_tid`, the thread id is the calling thread's, taken from its
   // slot, in place of e.tid.
   inline bool log_site_inline(const dftracer::SiteEvent& e, bool slot_tid);
+  // For an event that log_site_inline() refused: while the calling thread
+  // spills, logs it to the spill file without trying the ring again. False,
+  // with nothing logged, if it does not spill, the file is not open yet or
+  // finalize() has cleared `ready`.
+  bool spill_site_event(const dftracer::SiteEvent& e);
   void log_record(ConstEventNameType record_name,
                   const dftracer::Metadata* fields, TraceEventType type,
                   ProcessID process_id, ThreadID tid) override;
@@ -103,7 +108,7 @@ class ServiceBufferManager : public BufferManager {
   // events spilled to the spill file.
   uint64_t pushed();
   uint64_t dropped();
-  uint64_t spilled() const { return spilled_.load(std::memory_order_relaxed); }
+  uint64_t spilled();
 
  private:
   using Slot = ServiceSlot;
@@ -164,6 +169,11 @@ class ServiceBufferManager : public BufferManager {
   // spill file. Returns false (and counts a drop) if there is none.
   template <typename Log>
   bool spill(Log&& log);
+  // Counts a spilled event on the calling thread's slot.
+  void count_spill();
+  // Adds what the slot counted since the last call to the segment's total.
+  // The caller has entered or claimed the slot.
+  void publish_spills(Slot* slot);
   // Counts a record that is in neither the ring nor the spill file.
   void count_drop();
   // False once the service no longer drains the ring (stopped or died).
@@ -194,9 +204,11 @@ class ServiceBufferManager : public BufferManager {
   std::mutex orphan_mtx_;
   std::shared_ptr<Slot> orphan_;
 
-  // Pushes of slots that have been retired (thread exit, fork), and every
+  // Pushes and spills of slots that have been retired (thread exit, fork; with
+  // no segment there are no slots and every spill counts here), and every
   // record that reached neither the ring nor the spill file.
   std::atomic<uint64_t> retired_pushed_{0};
+  std::atomic<uint64_t> retired_spilled_{0};
   std::atomic<uint64_t> retired_dropped_{0};
 
   // Spill-over (see the class comment). spill_ready_ is set once spill_ is
@@ -207,7 +219,6 @@ class ServiceBufferManager : public BufferManager {
   bool spill_failed_ = false;
   int spill_lock_fd_ = -1;  // flock held while the spill file is written
   std::string spill_file_;
-  std::atomic<uint64_t> spilled_{0};
   std::atomic<uint64_t> control_dropped_{0};
   std::atomic<bool> service_gone_{false};
   std::atomic<uint64_t> liveness_checked_ns_{0};

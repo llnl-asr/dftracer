@@ -62,11 +62,17 @@ for e in iter_events(glob.glob(f"{work}/run_*.pfw.gz")):
 log = "".join(open(p).read() for p in glob.glob(f"{work}/run_*.log"))
 m = re.search(r"(\d+) events did not fit in the ring; (\d+) spill files", log)
 spilled, appended = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+# The segment's count, which producers add to in batches, against what each
+# process counted. The service is one of them: its own counters can spill.
+own = sum(int(n) for p in glob.glob(f"{work}/p*.err") + glob.glob(f"{work}/run_*.log")
+          for n in re.findall(r"(\d+) events spilled", open(p).read()))
 left = glob.glob(f"{work}/*-spill.pfw.gz")
 print(f"logged {sum(logged)} events, found {sum(found.values())} in the node "
-      f"trace; {spilled} spilled, {appended} spill files appended, "
+      f"trace; {spilled} spilled ({own} by the processes' own count), "
+      f"{appended} spill files appended, "
       f"{len(left)} left")
-ok = sorted(found.values()) == logged and spilled > 0 and appended > 0 and not left
+ok = (sorted(found.values()) == logged and spilled == own > 0 and
+      appended > 0 and not left)
 print("NO EVENT LOST" if ok else "EVENTS LOST, NOTHING SPILLED OR SPILL FILES LEFT")
 sys.exit(0 if ok else 1)
 PY

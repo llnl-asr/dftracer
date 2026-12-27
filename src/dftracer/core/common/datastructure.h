@@ -1088,9 +1088,11 @@ struct alignas(DFT_SHM_CACHE_LINE) ServiceSlot {
   std::unique_ptr<compact::Encoder> encoder;
   uint64_t encoder_block = ~0ULL;
   // Written only by the slot's thread (load + store, no read-modify-write),
-  // so counting costs nothing shared; read by pushed(). Drops are rare and
-  // counted per process (ServiceBufferManager::count_drop).
+  // so counting costs nothing shared; read by pushed() and spilled(). Drops
+  // are rare and counted per process (ServiceBufferManager::count_drop).
   std::atomic<uint64_t> pushed{0};
+  std::atomic<uint64_t> spilled{0};
+  uint64_t spills_published = 0;  // of `spilled`, in the segment's count
   void count_push() {
     pushed.store(pushed.load(std::memory_order_relaxed) + 1,
                  std::memory_order_relaxed);
