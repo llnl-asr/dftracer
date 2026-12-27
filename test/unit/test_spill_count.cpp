@@ -68,6 +68,10 @@ uint64_t log_site_events(ServiceBufferManager& buffer, uint64_t count) {
   return direct;
 }
 
+// Valgrind runs one thread at a time, and one that never sleeps can keep the
+// others from running.
+void nap() { std::this_thread::sleep_for(std::chrono::microseconds(50)); }
+
 uint64_t site_events_in_spill_file() {
   const std::string cmd =
       "gzip -dc " + ServiceBufferManager::spill_file_for(trace_name());
@@ -89,6 +93,9 @@ uint64_t site_events_in_spill_file() {
 }  // namespace
 
 int main() {
+  // A stuck wait ends the test, not the CI job. It takes seconds, also under
+  // Valgrind.
+  alarm(300);
   setenv("DFTRACER_ENABLE", "1", 1);
   setenv("DFTRACER_ENABLE_PC_MODE", "1", 1);
   setenv("DFTRACER_ENABLE_AGGREGATION", "0", 1);
@@ -132,7 +139,7 @@ int main() {
     buffer->set_rank(1);
     sent = true;
   });
-  while (shared() != before + kBatch / 2 && !sent) std::this_thread::yield();
+  while (shared() != before + kBatch / 2 && !sent) nap();
   const bool added_first = !sent;
   ipc::BlockTracker tracker(region->ring(), /*verify=*/true);
   uint64_t seq = 0;
@@ -152,11 +159,14 @@ int main() {
     threads.emplace_back([&] {
       log_events(*buffer, kBatch + 1);
       ++logging;
-      while (!stop) log_events(*buffer, 1);
+      while (!stop) {
+        for (int i = 0; i < 1000 && !stop; ++i) log_events(*buffer, 1);
+        nap();
+      }
       ++stopped;
-      while (!leave) std::this_thread::yield();
+      while (!leave) nap();
     });
-  while (logging != kThreads) std::this_thread::yield();
+  while (logging != kThreads) nap();
   // Once the threads have seen this, finalize() does not wait for room in the
   // ring for its GOODBYE.
   header->state.store(SHM_SEGMENT_DRAINING, std::memory_order_release);
@@ -164,7 +174,7 @@ int main() {
       std::chrono::nanoseconds(2 * DFT_SHM_LIVENESS_CHECK_NS));
   const int finalized = buffer->finalize(1, getpid());
   stop = true;
-  while (stopped != kThreads) std::this_thread::yield();
+  while (stopped != kThreads) nap();
   const uint64_t alive_shared = shared();
   const uint64_t alive_spilled = buffer->spilled();
   leave = true;
