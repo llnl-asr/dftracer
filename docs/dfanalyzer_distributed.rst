@@ -6,7 +6,7 @@ Running DFAnalyzer with Dask Distributed
 Getting Started
 -----------------------------------
 
-1. Create a Python virtual environment (Python version>3.7).
+1. Create a Python virtual environment (Python 3.10 or newer).
 2. Source the Python virtual environment.
 3. Git clone the GitHub repo to get the source code of DFTracer.
 4. Navigate into :code:`/path/to/dftracer/dfanalyzer/examples/dfanalyzer`.

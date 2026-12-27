@@ -510,6 +510,10 @@ append_test_ld_path() {
     esac
 }
 
+python_is_supported() {
+    "$1" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1
+}
+
 path_has_required_cxx_runtime() {
     local _path="$1"
     local _lib=""
@@ -1658,23 +1662,35 @@ clean_local_pr_ci_workspace() {
     return 0
 }
 
-prepare_local_pr_ci_venv() {
-    local bootstrap_python="${PYTHON_EXE:-}"
-    if [ -z "${bootstrap_python}" ] || [ ! -x "${bootstrap_python}" ]; then
+select_local_pr_ci_python() {
+    if ! python_is_supported "${PYTHON_EXE}"; then
+        if [ "${PYTHON_EXPLICITLY_SET}" = "1" ]; then
+            echo -e "${RED}Error: DFTracer needs Python 3.10 or newer, but ${PYTHON_EXE} is not${NC}"
+            return 1
+        fi
+
+        PYTHON_EXE=""
         local py_candidate
-        for py_candidate in python3.11 python3.10 python3.9 python3 python; do
-            if command -v "${py_candidate}" >/dev/null 2>&1; then
-                bootstrap_python="$(command -v "${py_candidate}")"
+        for py_candidate in python3.11 python3.10 python3.12 python3.13 python3.14 python3 python; do
+            if python_is_supported "${py_candidate}"; then
+                PYTHON_EXE="$(command -v "${py_candidate}")"
                 break
             fi
         done
+        if [ -z "${PYTHON_EXE}" ]; then
+            echo -e "${RED}Error: no Python 3.10 or newer found to create ${PR_CI_VENV_DIR}${NC}"
+            return 1
+        fi
     fi
 
-    if [ -z "${bootstrap_python}" ]; then
-        echo -e "${RED}Error: no bootstrap Python found to create ${PR_CI_VENV_DIR}${NC}"
+    if "${PYTHON_EXE}" -c 'import os, sys; sys.exit(os.path.realpath(sys.prefix) != os.path.realpath(sys.argv[1]))' "${PR_CI_VENV_DIR}"; then
+        echo -e "${RED}Error: this run deletes ${PR_CI_VENV_DIR}, so deactivate it or pass another --python${NC}"
         return 1
     fi
+}
 
+prepare_local_pr_ci_venv() {
+    local bootstrap_python="${PYTHON_EXE}"
     if [ "${DRY_RUN}" = "1" ]; then
         echo -e "${YELLOW}[DRY-RUN] Would recreate dedicated PR-CI venv at: ${PR_CI_VENV_DIR}${NC}"
         return 0
@@ -2246,6 +2262,11 @@ if [ "$USE_PYTHON" = "yes" ]; then
     fi
 fi
 
+# Before the clean, so a wrong Python does not cost the last build.
+if [ "$RUN_PR_CI_LOCAL" = "1" ] && ! select_local_pr_ci_python; then
+    exit 1
+fi
+
 # Python's LIBDIR goes on the tests' library path only when the tests use
 # that Python: a conda LIBDIR also holds libhdf5, libstdc++ and others, which
 # would shadow the libraries the build was linked against.
@@ -2512,11 +2533,11 @@ if [ "$USE_PYTHON" = "yes" ]; then
     fi
 
     PYTHON_VERSION=$("${PYTHON_EXE}" --version 2>&1 | awk '{print $2}' || echo "unknown")
-    if [ -n "${PYTHON_VERSION}" ] && [ "${PYTHON_VERSION}" != "unknown" ]; then
-        echo -e "${GREEN}Using Python: ${PYTHON_VERSION}${NC}"
-    else
-        echo -e "${YELLOW}Warning: Could not determine Python version${NC}"
+    if ! python_is_supported "${PYTHON_EXE}"; then
+        echo -e "${RED}Error: DFTracer needs Python 3.10 or newer, but ${PYTHON_EXE} is version ${PYTHON_VERSION:-unknown}${NC}"
+        exit 1
     fi
+    echo -e "${GREEN}Using Python: ${PYTHON_VERSION}${NC}"
 else
     echo -e "${YELLOW}Building without Python support${NC}"
 fi

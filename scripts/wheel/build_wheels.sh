@@ -3,14 +3,14 @@
 # Build manylinux wheels for DFTracer with cibuildwheel + podman, using the
 # C/C++ dependencies cloned at the tags in dependency/manifest.txt.
 #
-#   scripts/wheel/build_wheels.sh                     # 3.9 .. 3.14, glibc 2.28
+#   scripts/wheel/build_wheels.sh                     # 3.10 .. 3.14, glibc 2.28
 #   scripts/wheel/build_wheels.sh --python 3.11,3.12  # subset
 #   scripts/wheel/build_wheels.sh --glibc 2.34        # newer baseline
 #   scripts/wheel/build_wheels.sh --list              # show plan and exit
 #
 # Options:
-#   --python LIST     comma/space separated python versions (default 3.9 .. 3.14;
-#                     3.9 is the floor because pydftracer requires >=3.9)
+#   --python LIST     comma/space separated python versions (default 3.10 .. 3.14;
+#                     3.10 is the floor set in pyproject.toml)
 #   --glibc VERSION   manylinux glibc baseline: 2.28 (default) | 2.34 | 2.17
 #                     (2.17/manylinux2014 does not build: brahma binds ::fcntl64,
 #                      which glibc only declares and exports from 2.28)
@@ -59,7 +59,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-PYTHONS="3.9 3.10 3.11 3.12 3.13 3.14"
+PYTHONS="3.10 3.11 3.12 3.13 3.14"
 GLIBC="2.28"
 ARCH="x86_64"
 OUTPUT="$PROJECT_DIR/wheelhouse"
@@ -165,9 +165,9 @@ esac
 builds_main=""
 for py in $PYTHONS; do
   case "$py" in
-    3.9 | 3.1[0-9]) ;;
-    3.[0-8])
-      die "python $py is not supported: pydftracer requires >=3.9, so the wheel could not be installed"
+    3.1[0-9]) ;;
+    3.[0-9])
+      die "python $py is not supported: dftracer requires >=3.10"
       ;;
     *) die "unrecognised python version '$py'" ;;
   esac
