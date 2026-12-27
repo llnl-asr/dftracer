@@ -271,7 +271,7 @@ def package_version():
     try:
         from importlib import metadata
         return metadata.version("dftracer")
-    except Exception:  # not a pip install, or Python < 3.8
+    except Exception:  # not a pip install
         return ""
 
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# ci.yml -> build and test. NOTE: the GitHub python(3.9-3.12) x gcc(9-13)
+# ci.yml -> build and test. NOTE: the GitHub python(3.10-3.12) x gcc(9-13)
 # matrix is collapsed to the single corona module toolchain
 # (gcc/11.2.1 + python/3.13.2) — version-coverage testing stays on GitHub.
 # Coveralls upload, step summaries and the separate gdb-rerun step are

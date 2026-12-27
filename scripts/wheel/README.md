@@ -1,23 +1,22 @@
 # manylinux wheel builds (cibuildwheel + podman)
 
-Builds `dftracer` wheels for CPython 3.9 – 3.14 locally. Every C/C++ dependency
+Builds `dftracer` wheels for CPython 3.10 to 3.14 locally. Every C/C++ dependency
 is a git tag listed in [`dependency/manifest.txt`](../../dependency/manifest.txt),
 cloned and built once into a shared prefix and then bundled into the wheel.
 
 ## Quick start
 
 ```bash
-scripts/wheel/build_wheels.sh                 # cp39..cp314, glibc 2.28 baseline
+scripts/wheel/build_wheels.sh                 # cp310..cp314, glibc 2.28 baseline
 scripts/wheel/build_wheels.sh --list          # show the plan, build nothing
 scripts/wheel/build_wheels.sh --python 3.12   # single interpreter
 scripts/wheel/build_wheels.sh --glibc 2.34    # newer baseline
 ```
 
-Wheels land in `wheelhouse/` (override with `--output`). Verified output of a
-full run:
+Wheels land in `wheelhouse/` (override with `--output`). A full run gives
+one wheel per Python version, such as:
 
 ```
-dftracer-2.0.3-cp39-cp39-manylinux_2_28_x86_64.whl
 dftracer-2.0.3-cp310-cp310-manylinux_2_28_x86_64.whl
 dftracer-2.0.3-cp311-cp311-manylinux_2_28_x86_64.whl
 dftracer-2.0.3-cp312-cp312-manylinux_2_28_x86_64.whl
@@ -226,21 +225,13 @@ and HDF5 installation.
 
 ## Python version floor
 
-3.9 is the lowest supported interpreter, because `pyproject.toml` requires
-`pydftracer>=2.0.4` and pydftracer declares `requires-python = ">=3.9"`. A cp38
-wheel builds and repairs fine but cannot be installed:
-
-```
-ERROR: Could not find a version that satisfies the requirement pydftracer>=2.0.4
-       (from versions: 1.0.1, ..., 1.0.13, 1.0.14)
-```
-
-so `--python 3.8` is rejected up front rather than producing a wheel nobody can
-install. Two things would have to happen first: a pydftracer release that
-supports 3.8, and a matching bump of the pin here.
+3.10 is the lowest supported interpreter. `pyproject.toml` sets
+`requires-python = '>=3.10'`, because new `dftracer-utils` releases need 3.10 (since
+0.1.1). `--python 3.9` is rejected up front, because `pip` would refuse to install
+the wheel.
 
 `typing_extensions` is a direct dependency of dftracer even though only
-pydftracer uses it: pydftracer 2.0.4 imports it unconditionally while declaring
+pydftracer uses it: pydftracer 2.0.6 imports it unconditionally while declaring
 it only for `python_version < '3.10'`, so without it `import dftracer.python`
 fails on 3.10+ with `ModuleNotFoundError`. It can be dropped again once a
 pydftracer release fixes that import.

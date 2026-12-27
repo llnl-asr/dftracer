@@ -20,7 +20,7 @@ DFTracer is a tracing tool designed to capture both application-code and I/O-cal
 
 ## Prerequisites
 
-1. Python>=3.7
+1. Python>=3.10
 1. For building from source: a C++17 compiler (GCC 9 or newer) and CMake 3.24 or newer.
    See [With MPI, HDF5 or HIP support](#with-mpi-hdf5-or-hip-support).
 
@@ -36,7 +36,7 @@ This method works for both native Python and Conda environments.
 
 ```bash
 pip install dftracer
-# DFAnalyzer (trace analysis) is a separate package; it needs Python>=3.9
+# DFAnalyzer (trace analysis) is a separate package
 pip install dftracer[dfanalyzer]
 ```
 

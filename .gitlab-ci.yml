@@ -390,7 +390,7 @@ wheels:
       allow_failure: true
   variables:
     ALLOC_NAME: "dftracer-wheels-$CI_JOB_ID"
-    PYTHON: "3.9,3.10,3.11,3.12,3.13,3.14"
+    PYTHON: "3.10,3.11,3.12,3.13,3.14"
     GLIBC: "2.28"
     # Only podman is on the nodes. DFTRACER_PODMAN_KEEP_STORAGE stays unset so
     # the image store lands on local disk, not the NFS home, which cannot hold

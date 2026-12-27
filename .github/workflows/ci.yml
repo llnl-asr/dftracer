@@ -19,9 +19,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - python_version: "3.9"
-            gcc_version: "11"
-            compiler: "gcc"
           - python_version: "3.10"
             gcc_version: "11"
             compiler: "gcc"

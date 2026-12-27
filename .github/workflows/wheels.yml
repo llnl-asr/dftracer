@@ -21,7 +21,7 @@ on:
       python_versions:
         description: 'Python versions to build (comma separated)'
         type: string
-        default: '3.9,3.10,3.11,3.12,3.13,3.14'
+        default: '3.10,3.11,3.12,3.13,3.14'
       glibc:
         description: 'manylinux glibc baseline'
         type: string
@@ -34,7 +34,7 @@ on:
     inputs:
       python_versions:
         type: string
-        default: '3.9,3.10,3.11,3.12,3.13,3.14'
+        default: '3.10,3.11,3.12,3.13,3.14'
       glibc:
         type: string
         default: '2.28'
@@ -63,7 +63,7 @@ jobs:
       - name: Resolve the interpreter matrix
         id: matrix
         env:
-          VERSIONS: ${{ inputs.python_versions || '3.9,3.10,3.11,3.12,3.13,3.14' }}
+          VERSIONS: ${{ inputs.python_versions || '3.10,3.11,3.12,3.13,3.14' }}
           GLIBC: ${{ inputs.glibc || '2.28' }}
         run: |
           python3 -c "
