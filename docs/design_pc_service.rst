@@ -246,9 +246,11 @@ and ``.log`` sit next to the node trace, ``<log_file>_<host>.pfw.gz``
   event spills to the process's own
   ``<log_file>-<hash>-spill.pfw.gz``: a ``LocalBufferManager`` created on the
   first spill, buffering and compressing as in-process tracing does. Only what
-  did not fit is there; start and end events stay in the ring. Spills are
-  counted in the segment header, and an event is dropped (and counted) only if
-  the spill file cannot be written. At stop the service appends every finished
+  did not fit is there; start and end events stay in the ring. Each thread
+  counts its spills and adds them to the segment header 256 at a time, because
+  one shared add per event makes every spilling CPU of the node wait for the
+  same cache line. An event is dropped (and counted) only if the spill file
+  cannot be written. At stop the service appends every finished
   spill file of its clients (it learns each one's name from its ``HELLO``) to
   the node trace as it is -- the events are aggregated and serialized already
   -- and deletes it; a producer holds an ``flock`` on its spill file while it

@@ -44,12 +44,15 @@ struct ServiceBufferManager::ThreadRef {
     Slot* s = slot.get();
     if (!owner->enter(s)) return;  // abandoned across fork()
     if (s->producer) s->producer->flush();
-    owner->retired_pushed_.fetch_add(s->pushed.load(std::memory_order_relaxed),
-                                     std::memory_order_relaxed);
+    owner->publish_spills(s);
     // Without membarrier the dead mark is what leaves the slot.
     s->state.store(SHM_SLOT_DEAD, std::memory_order_release);
     if (owner->fenced_) owner->leave(s);
     std::lock_guard<std::mutex> lock(owner->slots_mtx_);
+    owner->retired_pushed_.fetch_add(s->pushed.load(std::memory_order_relaxed),
+                                     std::memory_order_relaxed);
+    owner->retired_spilled_.fetch_add(
+        s->spilled.load(std::memory_order_relaxed), std::memory_order_relaxed);
     auto& slots = owner->slots_;
     slots.erase(std::remove(slots.begin(), slots.end(), slot), slots.end());
   }
@@ -216,6 +219,8 @@ bool ServiceBufferManager::push(Slot* slot, ShmRecordKind kind, size_t bytes,
   ipc::Reservation r;
   auto result = producer.try_reserve(bytes, kind, r);
   if (result == ipc::RingProducer::Result::FULL && wait_ns != 0) {
+    // flush_all() may not wait as long for this slot as this for the ring.
+    publish_spills(slot);
     result = producer.reserve(bytes, kind, r, wait_ns);
   }
   if (result != ipc::RingProducer::Result::OK) return false;
@@ -454,10 +459,48 @@ bool ServiceBufferManager::spill(Log&& log) {
     return false;
   }
   log(*manager);
-  spilled_.fetch_add(1, std::memory_order_relaxed);
-  if (region_ != nullptr)
-    region_->ring().header()->spilled.fetch_add(1, std::memory_order_relaxed);
+  count_spill();
   return true;
+}
+
+bool ServiceBufferManager::spill_site_event(const dftracer::SiteEvent& e) {
+  if (!is_ready() || region_ == nullptr ||
+      !spill_ready_.load(std::memory_order_acquire))
+    return false;
+  Slot* slot = acquire_slot();
+  const bool full = slot->spill_until_ns != 0;
+  release_slot(slot);
+  if (!full && !service_gone_.load(std::memory_order_relaxed)) return false;
+  if (!spill_->log_site_event(e)) return false;
+  count_spill();
+  return true;
+}
+
+void ServiceBufferManager::count_spill() {
+  if (region_ == nullptr) {
+    retired_spilled_.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  Slot* slot = acquire_slot();
+  const uint64_t n = slot->spilled.load(std::memory_order_relaxed) + 1;
+  slot->spilled.store(n, std::memory_order_relaxed);
+  if (n - slot->spills_published >= DFT_SHM_SPILL_COUNT_BATCH)
+    publish_spills(slot);
+  release_slot(slot);
+  if (is_ready()) return;
+  // finalize() clears `ready` before its flush_all(), which may have passed
+  // this slot already, or given up on it while this thread was inside.
+  slot = acquire_slot();
+  publish_spills(slot);
+  release_slot(slot);
+}
+
+void ServiceBufferManager::publish_spills(Slot* slot) {
+  const uint64_t n = slot->spilled.load(std::memory_order_relaxed);
+  if (n == slot->spills_published) return;
+  region_->ring().header()->spilled.fetch_add(n - slot->spills_published,
+                                              std::memory_order_relaxed);
+  slot->spills_published = n;
 }
 
 std::string ServiceBufferManager::spill_file_for(
@@ -504,7 +547,7 @@ int ServiceBufferManager::initialize(const char* filename,
     spill_lock_fd_ = -1;
     spill_ready_.store(false, std::memory_order_relaxed);
     spill_failed_ = false;
-    spilled_.store(0, std::memory_order_relaxed);
+    retired_spilled_.store(0, std::memory_order_relaxed);
     control_dropped_.store(0, std::memory_order_relaxed);
     service_gone_.store(false, std::memory_order_relaxed);
   }
@@ -599,15 +642,24 @@ void ServiceBufferManager::flush_all(uint64_t wait_ns) {
                 : !claim(slot.get(), deadline))
       continue;
     if (slot->producer) slot->producer->flush();
+    publish_spills(slot.get());
     unclaim(slot.get());
   }
 }
 
 uint64_t ServiceBufferManager::pushed() {
-  uint64_t total = retired_pushed_.load(std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(slots_mtx_);
+  uint64_t total = retired_pushed_.load(std::memory_order_relaxed);
   for (auto& slot : slots_)
     total += slot->pushed.load(std::memory_order_relaxed);
+  return total;
+}
+
+uint64_t ServiceBufferManager::spilled() {
+  std::lock_guard<std::mutex> lock(slots_mtx_);
+  uint64_t total = retired_spilled_.load(std::memory_order_relaxed);
+  for (auto& slot : slots_)
+    total += slot->spilled.load(std::memory_order_relaxed);
   return total;
 }
 
@@ -800,7 +852,7 @@ void DFTLogger::log_site_service(const dftracer::SiteInfo& info,
       &info, index, start_time, duration, args, this->process_id, 0};
   if (!site_sink_->log_site_inline(e, dftracer_tid)) {
     e.tid = dftracer_tid ? df_gettid() : 0;
-    log_site_draft(e);
+    if (!site_sink_->spill_site_event(e)) log_site_draft(e);
   }
   note_logged(info.type);
 }
