@@ -236,8 +236,10 @@ def main() -> int:
             raise Skip("no ELF executables in bin/")
         broken = []
         for exe in elves:
-            # Neutral cwd and no LD_LIBRARY_PATH: the wheel must stand alone.
-            proc = run([str(exe)], env=clean_env(), cwd="/", timeout=60)
+            # No LD_LIBRARY_PATH: the wheel must stand alone. The cwd is empty
+            # because some tools scan it when they get no arguments.
+            with tempfile.TemporaryDirectory() as empty:
+                proc = run([str(exe)], env=clean_env(), cwd=empty, timeout=60)
             # A signal death means it cannot start; a non-zero exit is normal
             # for a tool invoked without arguments.
             if proc.returncode < 0:
