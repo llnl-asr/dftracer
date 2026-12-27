@@ -19,7 +19,7 @@ endfunction()
 
 # A pip build runs CMake from a temporary folder that pip deletes after the
 # build, so tests that run cmake take one that stays.
-find_program(SYSTEM_CMAKE cmake PATHS /usr/bin /usr/local/bin NO_DEFAULT_PATH)
+find_program(SYSTEM_CMAKE cmake PATHS /usr/local/bin /usr/bin NO_DEFAULT_PATH)
 if(NOT SYSTEM_CMAKE)
     set(SYSTEM_CMAKE ${CMAKE_COMMAND})
 endif()
